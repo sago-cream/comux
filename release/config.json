@@ -1,0 +1,17 @@
+{
+  "assets": [
+    "comux-{version}.zip",
+    "comux.rb",
+    "SHA256SUMS"
+  ],
+  "archive": ".build/dist/comux-{version}.zip",
+  "cask": ".build/dist/comux.rb",
+  "app": "comux.app",
+  "package": [
+    "scripts/brew.sh",
+    "--version",
+    "{version}",
+    "--repo",
+    "sago-cream/comux"
+  ]
+}
