@@ -1,0 +1,63 @@
+name: Release publication
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Successful Release workflow run with the tested assets
+        required: true
+        type: string
+      candidate_attempt:
+        description: Latest attempt of the successful run
+        required: true
+        default: '1'
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: comux-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: Production
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          run-id: ${{ inputs.candidate_run }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run }}
+          ATTEMPT: ${{ inputs.candidate_attempt }}
+        run: python3 scripts/release-control.py publish "$RUN_ID" "$ATTEMPT" candidate
+      - name: Update Homebrew tap from the sealed cask
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ steps.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo 'Configure HOMEBREW_TAP_TOKEN for tap distribution.'; exit 1; }
+          gh auth setup-git
+          git clone --depth 1 https://github.com/sago-cream/homebrew-tap.git "$RUNNER_TEMP/tap"
+          cp "candidate/comux.rb" "$RUNNER_TEMP/tap/Casks/comux.rb"
+          git -C "$RUNNER_TEMP/tap" config user.name 'github-actions[bot]'
+          git -C "$RUNNER_TEMP/tap" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$RUNNER_TEMP/tap" add "Casks/comux.rb"
+          if ! git -C "$RUNNER_TEMP/tap" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/tap" commit -m "chore(release): update comux to $TAG"
+            git -C "$RUNNER_TEMP/tap" push origin HEAD
+          fi

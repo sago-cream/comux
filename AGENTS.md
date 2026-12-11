@@ -7,3 +7,7 @@
 - Treat workspace-list fetch failures as sync errors, not as proof that the account has no workspaces.
 - Scope any system-auth cleanup to the same stable profile identity, and only discard snapshots that clearly supersede the same workspace-backed slot.
 - Do not broadly delete no-workspace historical entries or cookie-synced accounts during system-auth cleanup.
+
+## Releases
+
+Follow [release/README.md](release/README.md). Agents prepare notes, run the candidate pipeline, resume notarization, verify the candidate and publish only those tested assets. Do not use legacy publish-first or local packaging commands for normal releases.

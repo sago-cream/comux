@@ -22,6 +22,10 @@ permissions:
   actions: read
   contents: write
 
+concurrency:
+  group: comux-release
+  cancel-in-progress: false
+
 jobs:
   guard-published-release:
     if: github.event_name == 'release'

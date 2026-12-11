@@ -78,3 +78,7 @@ make build
 ```bash
 make dmg
 ```
+
+## Releases
+
+See [verified candidate workflow](release/README.md).

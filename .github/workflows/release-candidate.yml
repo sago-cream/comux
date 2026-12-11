@@ -1,0 +1,133 @@
+name: Verified release candidate
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Reviewed immutable version tag (vX.Y.Z)
+        required: true
+        type: string
+      resume_run_id:
+        description: Original run holding a pending notarization submission
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: comux-release
+  cancel-in-progress: false
+jobs:
+  candidate:
+    runs-on: macos-26
+    timeout-minutes: 55
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate reviewed source
+        run: python3 scripts/release-control.py check-tag "$RELEASE_TAG"
+      - name: Validate resume provenance
+        if: inputs.resume_run_id != ''
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          run_id = os.environ["RESUME_RUN_ID"]
+          assert run_id.isdecimal()
+          r = json.loads(subprocess.check_output(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"],text=True))
+          assert r["path"].split("@")[0] == ".github/workflows/release-candidate.yml"
+          assert r["event"] == "workflow_dispatch" and r["head_sha"] == os.environ["GITHUB_SHA"]
+          assert r["head_branch"] == os.environ["RELEASE_TAG"]
+          PY
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - run: brew install xcodegen
+      - run: swift test
+      - run: python3 scripts/test-release-control.py
+      - run: python3 scripts/test-desktop-notary.py
+      - name: Import temporary Developer ID signing material
+        if: inputs.resume_run_id == ''
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64, os, pathlib, secrets
+          p = pathlib.Path(os.environ["RUNNER_TEMP"])
+          assert os.environ["CERTIFICATE"] and os.environ["CERTIFICATE_PASSWORD"], "Configure release signing credentials"
+          (p/"developer-id.p12").write_bytes(base64.b64decode("".join(os.environ["CERTIFICATE"].split()),validate=True))
+          (p/"keychain-password").write_text(secrets.token_urlsafe(32))
+          PY
+          password="$(cat "$RUNNER_TEMP/keychain-password")"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+          [[ -n "$identity" ]]
+          echo "COMUX_CODE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        if: inputs.resume_run_id != ''
+        with:
+          name: pending-candidate
+          path: ${{ runner.temp }}/pending
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+      - name: Build or resume the exact notarization candidate
+        id: package
+        env:
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          args=()
+          if [[ -n "$RESUME_RUN_ID" ]]; then args+=(--resume); fi
+          python3 scripts/desktop-notary.py "$RELEASE_TAG" "$RUNNER_TEMP/pending" "$RUNNER_TEMP/final" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pending-candidate
+          path: ${{ runner.temp }}/pending
+          retention-days: 90
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Create the verified draft
+        if: steps.package.outputs.assets != ''
+        env:
+          ASSETS: ${{ steps.package.outputs.assets }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --notes-file release/notes.md
+          fi
+          [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$RELEASE_TAG" "$ASSETS"/* --clobber
+          python3 scripts/release-control.py seal "$RELEASE_TAG" "$ASSETS" "$RUNNER_TEMP/verified-release"
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.assets != ''
+        with:
+          name: verified-release
+          path: ${{ runner.temp }}/verified-release
+          retention-days: 90
+          if-no-files-found: error
+          overwrite: true
+      - name: Report pending Apple processing
+        if: steps.package.outputs.pending == 'true'
+        run: echo "Apple still processing. Resume from the same tag with resume_run_id=$GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/keychain-password"
