@@ -107,7 +107,18 @@ func usageDeltaText(for window: UsageWindow, now: Date = Date()) -> String? {
     return " (\(signedDelta))"
 }
 
-func menuBarUsageWindow(for account: AccountSnapshot) -> UsageWindow {
+enum MenuBarPeriod: String {
+    case fiveHours = "5h"
+    case weekly = "Weekly"
+
+    static let storageKey = "menuBarPeriod"
+}
+
+func menuBarUsageWindow(for account: AccountSnapshot, period: MenuBarPeriod) -> UsageWindow {
+    if period == .weekly, let weekly = account.longHorizonWindow, weekly.available {
+        return weekly
+    }
+
     if let fiveHourWindow = account.fiveHourWindow,
        fiveHourWindow.available {
         return fiveHourWindow
@@ -116,11 +127,11 @@ func menuBarUsageWindow(for account: AccountSnapshot) -> UsageWindow {
     return account.longHorizonWindow ?? UsageWindow.unavailable(scope: .longHorizon)
 }
 
-func primaryMenuBarAccount(from accounts: [AccountSnapshot]) -> AccountSnapshot? {
+func primaryMenuBarAccount(from accounts: [AccountSnapshot], period: MenuBarPeriod) -> AccountSnapshot? {
     accounts
         .filter({ account in
             account.isCurrentSystemAccount == true
-                && menuBarUsageWindow(for: account).available
+                && menuBarUsageWindow(for: account, period: period).available
         })
         .sorted(by: { left, right in
             let leftDate = parseISO8601Date(left.lastSyncedAt) ?? .distantPast
@@ -130,12 +141,12 @@ func primaryMenuBarAccount(from accounts: [AccountSnapshot]) -> AccountSnapshot?
         .first
 }
 
-func menuBarUsageText(from accounts: [AccountSnapshot]) -> String? {
-    guard let account = primaryMenuBarAccount(from: accounts) else {
+func menuBarUsageText(from accounts: [AccountSnapshot], period: MenuBarPeriod = .fiveHours) -> String? {
+    guard let account = primaryMenuBarAccount(from: accounts, period: period) else {
         return nil
     }
 
-    return usageHeadlineText(for: menuBarUsageWindow(for: account))
+    return usageHeadlineText(for: menuBarUsageWindow(for: account, period: period))
 }
 
 func usageWindowResetText(for window: UsageWindow, now: Date = Date()) -> String {

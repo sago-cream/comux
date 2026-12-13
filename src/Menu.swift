@@ -407,6 +407,7 @@ struct SlimDashboardPanelView: View {
     let onEditDisplayNameRequested: (AccountSnapshot) -> Void
     let onRemoveRequested: (AccountSnapshot) -> Void
     var manualLockStore: ManualUsageLockStore = .shared
+    @AppStorage(MenuBarPeriod.storageKey) private var menuBarPeriod = MenuBarPeriod.fiveHours
     @State private var hoveredControlRowID: String?
 
     private var needsScrollView: Bool {
@@ -499,6 +500,10 @@ struct SlimDashboardPanelView: View {
             Divider()
                 .padding(.bottom, controlDividerSpacing)
                 .padding(.horizontal, controlDividerHorizontalInset)
+
+            self.controlRow("Show in menubar: \(menuBarPeriod.rawValue)") {
+                menuBarPeriod = menuBarPeriod == .fiveHours ? .weekly : .fiveHours
+            }
 
             self.controlRow(
                 self.addAccountTitle,
@@ -762,7 +767,7 @@ struct PulseMenuView: View {
                 partialHeight + AccountCardView.height(for: account)
             }
         let cardGapsHeight = CGFloat(max(accountCount - 1, 0)) * cardStackSpacing
-        let controlSectionHeight = controlHeight * 4 + controlDividerSpacing * 4 + controlSectionBottomPadding + 1
+        let controlSectionHeight = controlHeight * 5 + controlDividerSpacing * 4 + controlSectionBottomPadding + 1
         let contentHeight =
             cardBlockEdgePadding +
             cardsHeight +

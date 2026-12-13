@@ -304,7 +304,10 @@ final class FormatTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(menuBarUsageText(from: [lowerRankedAccount, topAccount]), "65% (-35%)")
+        let accounts = [lowerRankedAccount, topAccount]
+        XCTAssertEqual(menuBarUsageText(from: accounts), "65% (-35%)")
+        XCTAssertEqual(menuBarUsageText(from: accounts, period: .weekly), "30% (-70%)")
+        XCTAssertEqual(menuBarUsageText(from: accounts, period: .fiveHours), "65% (-35%)")
     }
 
     func testMenuBarUsageTextFallsBackToWeeklyWhenFiveHourWindowIsMissing() {
