@@ -48,7 +48,7 @@ def verify_app(app, version, team):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundleShortVersionString"] == version, "App version differs from requested version")
     requirement = f'anchor apple generic and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-    run(["codesign", "--verify", "--deep", "--strict", "-R", requirement, str(app)])
+    run(["codesign", "--verify", "--deep", "--strict", "-R", "=" + requirement, str(app)])
 
 
 def record(directory, tag, source, archive, cask, submission):
