@@ -16,6 +16,7 @@ final class ComuxLifecycleDelegate: NSObject, NSApplicationDelegate {
 @main
 struct ComuxApp: App {
     @NSApplicationDelegateAdaptor(ComuxLifecycleDelegate.self) private var lifecycleDelegate
+    @AppStorage(MenuBarPeriod.storageKey) private var menuBarPeriod = MenuBarPeriod.fiveHours
     @StateObject private var coordinator: PulseCoordinator
     @StateObject private var autoUpdateStore: AutoUpdateStore
 
@@ -38,7 +39,7 @@ struct ComuxApp: App {
             HStack(spacing: 4) {
                 Image(nsImage: Self.codexMenuBarIcon)
 
-                if let usageText = menuBarUsageText(from: self.coordinator.cache.accounts) {
+                if let usageText = menuBarUsageText(from: self.coordinator.cache.accounts, period: menuBarPeriod) {
                     Text(usageText)
                         .font(.caption.weight(.semibold))
                 }
