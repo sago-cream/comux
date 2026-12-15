@@ -14,26 +14,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  poll:
-    runs-on: macos-15
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      COMUX_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-      COMUX_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-      COMUX_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+  discover:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      pending: ${{ steps.find.outputs.pending }}
     steps:
-      - name: Poll pending notarizations
+      - name: Find pending notarizations
+        id: find
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-
           artifacts_path="$RUNNER_TEMP/comux-notarization-artifacts.tsv"
           artifacts_loaded=0
           for attempt in 1 2 3; do
             if gh api --paginate \
               "/repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.expired == false and (.name | startswith("comux-notarization-"))) | [.id, .name, .workflow_run.id] | @tsv' \
+              --jq '.artifacts[] | select(.expired == false and (.name | test("^comux-notarization-[a-zA-Z0-9._+-]+$"))) | [.id, .name, .workflow_run.id] | @tsv' \
               > "$artifacts_path"; then
               artifacts_loaded=1
               break
@@ -54,6 +54,33 @@ jobs:
             echo "No pending Comux notarization artifacts found."
             exit 0
           fi
+
+          {
+            echo 'pending<<END_ARTIFACTS'
+            cat "$artifacts_path"
+            echo 'END_ARTIFACTS'
+          } >> "$GITHUB_OUTPUT"
+
+  poll:
+    needs: discover
+    if: needs.discover.outputs.pending != ''
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      COMUX_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+      COMUX_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+      COMUX_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+    steps:
+      - name: Poll pending notarizations
+        env:
+          PENDING_ARTIFACTS: ${{ needs.discover.outputs.pending }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          artifacts_path="$RUNNER_TEMP/comux-notarization-artifacts.tsv"
+          printf '%s\n' "$PENDING_ARTIFACTS" > "$artifacts_path"
 
           failures=0
           dispatched=0
