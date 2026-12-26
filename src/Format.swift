@@ -230,7 +230,7 @@ func displayWindowLabel(for window: UsageWindow) -> String {
         return "Weekly"
     }
 
-    if label.contains("5-hour") || label.contains("5h") {
+    if window.isFiveHourWindow {
         return "5h"
     }
 
@@ -373,7 +373,7 @@ func windowDuration(for window: UsageWindow) -> TimeInterval? {
         return 7 * 24 * 60 * 60
     }
 
-    if label.contains("5-hour") || label.contains("5h") {
+    if window.isFiveHourWindow {
         return 5 * 60 * 60
     }
 
