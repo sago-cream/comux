@@ -35,16 +35,6 @@ func formatCountdown(_ value: String, now: Date = Date()) -> String {
     return "\(remainingMinutes)m"
 }
 
-func formatRelative(_ value: String) -> String {
-    guard let date = parseISO8601Date(value) else {
-        return value
-    }
-
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .abbreviated
-    return formatter.localizedString(for: date, relativeTo: Date())
-}
-
 func clampPercentage(_ value: Double) -> Double {
     min(100, max(0, value))
 }

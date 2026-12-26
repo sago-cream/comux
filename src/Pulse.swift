@@ -85,10 +85,6 @@ final class PulseCoordinator: ObservableObject {
     private var needsSyncAfterCurrent = false
     private var removalSuppressions = AccountRemovalSuppressions()
 
-    var accountCount: Int {
-        self.cache.accounts.count
-    }
-
     func start() {
         guard !self.hasStarted else {
             return
@@ -96,18 +92,16 @@ final class PulseCoordinator: ObservableObject {
 
         self.hasStarted = true
         self.cache = self.cacheStore.load()
-        self.removableAccountIDs = self.buildRemovableAccountIDs(
+        self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
             for: self.cache.accounts
         )
         self.lastObservedAuthSignature = self.currentAuthFileSignature()
         self.startAuthFileMonitor()
 
-        // Initial sync
         Task {
             await self.syncNow()
         }
 
-        // Periodic sync every 2 minutes
         self.syncTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.syncNow()
@@ -165,7 +159,7 @@ final class PulseCoordinator: ObservableObject {
         do {
             let systemRefresh = try await self.buildSystemSnapshotRefresh()
             self.resetAuthRefreshRetry()
-            incomingSnapshots.append(contentsOf: systemRefresh.snapshots)
+            incomingSnapshots.append(contentsOf: systemRefresh)
             didRefreshSystemState = true
         } catch {
             if SystemRefreshErrorPolicy.shouldTreatAsRefreshedSystemState(error) {
@@ -231,10 +225,10 @@ final class PulseCoordinator: ObservableObject {
         )
     }
 
-    private func buildSystemSnapshotRefresh() async throws -> SystemSnapshotRefresh {
+    private func buildSystemSnapshotRefresh() async throws -> [AccountSnapshot] {
         guard let identity = try self.loadSystemIdentity() else {
             self.removalSuppressions.clearSystemAuthSuppressions()
-            return SystemSnapshotRefresh(snapshots: [])
+            return []
         }
 
         let currentUsage = try await self.fetchUsagePayload(
@@ -273,19 +267,8 @@ final class PulseCoordinator: ObservableObject {
                 continue
             }
 
-            let responseWorkspaceAccountID = self.normalizeWorkspaceAccountID(
-                currentUsage["account_id"] as? String
-            )
-
-            if let workspaceAccountID,
-               responseWorkspaceAccountID != nil,
-               responseWorkspaceAccountID != self.normalizeWorkspaceAccountID(workspaceAccountID) {
-                continue
-            }
-
             let snapshot = try self.normalizeUsage(
                 currentUsage,
-                accountID: workspaceItem.id,
                 label: identity.name ?? currentUsage["email"] as? String ?? identity.email ?? "Current system account",
                 email: currentUsage["email"] as? String ?? identity.email ?? "Unknown account",
                 workspaceID: workspaceItem.id,
@@ -336,7 +319,7 @@ final class PulseCoordinator: ObservableObject {
             )
         }
 
-        return SystemSnapshotRefresh(snapshots: snapshots)
+        return snapshots
     }
 
     private func buildRemoteWorkspaceSnapshot(
@@ -369,7 +352,6 @@ final class PulseCoordinator: ObservableObject {
 
         return try self.normalizeUsage(
             rawUsage,
-            accountID: workspaceItem.id,
             label: identity.name ?? rawUsage["email"] as? String ?? identity.email ?? "Current system account",
             email: rawUsage["email"] as? String ?? identity.email ?? "Unknown account",
             workspaceID: workspaceItem.id,
@@ -428,7 +410,6 @@ final class PulseCoordinator: ObservableObject {
 
         return try self.normalizeUsage(
             currentUsage,
-            accountID: workspaceID ?? identity.subject ?? UUID().uuidString,
             label: identity.name ?? currentUsage["email"] as? String ?? identity.email ?? "Current system account",
             email: currentUsage["email"] as? String ?? identity.email ?? "Unknown account",
             workspaceID: workspaceID,
@@ -467,7 +448,6 @@ final class PulseCoordinator: ObservableObject {
 
         return try self.normalizeUsage(
             rawUsage,
-            accountID: account.id,
             label: account.label,
             email: account.email,
             workspaceID: workspaceAccountID,
@@ -669,7 +649,6 @@ final class PulseCoordinator: ObservableObject {
 
     private func normalizeUsage(
         _ payload: [String: Any],
-        accountID: String,
         label: String,
         email: String,
         workspaceID: String?,
@@ -833,19 +812,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func normalizeWorkspaceAccountID(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty
-        else {
-            return nil
-        }
-
-        return trimmed.lowercased()
-    }
-
-    private func buildRemovableAccountIDs(for accounts: [AccountSnapshot]) -> Set<String> {
-        AccountRemovalResolver.removableAccountIDs(
-            for: accounts
-        )
+        AccountIdentity.trimmedWorkspaceID(value)?.lowercased()
     }
 
     private func displayPlan(_ rawPlan: String?) -> String {
@@ -872,7 +839,7 @@ final class PulseCoordinator: ObservableObject {
 
         try? self.cacheStore.save(merged)
         self.cache = merged
-        self.removableAccountIDs = self.buildRemovableAccountIDs(
+        self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
             for: merged.accounts
         )
     }
@@ -966,10 +933,6 @@ final class PulseCoordinator: ObservableObject {
             size: size
         )
     }
-}
-
-private struct SystemSnapshotRefresh {
-    let snapshots: [AccountSnapshot]
 }
 
 private struct AuthFileSignature: Equatable {
