@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --notes-file release/notes.md
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --verify-tag --draft --notes-file release/notes.md
           fi
           [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == true ]]
           gh release upload "$RELEASE_TAG" "$ASSETS"/* --clobber
