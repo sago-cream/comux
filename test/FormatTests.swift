@@ -122,6 +122,8 @@ final class FormatTests: XCTestCase {
             resetCreditsExpiryText(for: resetCredits, now: now),
             "Next reset expires in 2d 3h"
         )
+        let single = CodexResetCredits(availableCount: 1, nextExpiresAt: nil, updatedAt: now.ISO8601Format())
+        XCTAssertEqual(resetCreditsCountText(for: single), "1 reset available")
         XCTAssertEqual(resetCreditsCountText(for: nil), "Resets unavailable")
         XCTAssertEqual(
             resetCreditsCountText(
@@ -246,7 +248,7 @@ final class FormatTests: XCTestCase {
         }
     }
 
-    func testMenuBarUsageTextAutomaticallyUsesFiveHourWindowWhenPresent() {
+    func testMenuBarUsesCurrentAccountAndDefaultsToFiveHours() {
         let topAccount = AccountSnapshot(
             accountId: "top",
             label: "Top",
@@ -338,67 +340,6 @@ final class FormatTests: XCTestCase {
 
         XCTAssertEqual(menuBarUsageText(from: [account]), "75% (-25%)")
         XCTAssertFalse(shouldShowShortHorizonLock(for: account))
-    }
-
-    func testMenuBarUsageTextPrefersCurrentSystemPrimaryWindow() {
-        let staleTopRankedAccount = AccountSnapshot(
-            accountId: "stale",
-            label: "Stale",
-            email: "stale@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 100,
-                limitMinutes: 100,
-                usedPercentage: 100,
-                resetsAt: "2026-06-12T05:00:00Z"
-            )
-        )
-        let currentAccount = AccountSnapshot(
-            accountId: "current",
-            label: "Current",
-            email: "current@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: true,
-            lastSyncedAt: "2026-06-13T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 40,
-                limitMinutes: 100,
-                usedPercentage: 40,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 72,
-                limitMinutes: 100,
-                usedPercentage: 72,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
-
-        XCTAssertEqual(menuBarUsageText(from: [staleTopRankedAccount, currentAccount]), "28% (-72%)")
     }
 
     func testMenuBarUsageTextHidesWhenNoAccountIsCurrent() {
