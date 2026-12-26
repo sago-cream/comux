@@ -388,6 +388,10 @@ func expectedRemainingPercentage(for window: UsageWindow, now: Date = Date()) ->
         return 0
     }
 
+    return expectedRemainingPercentage(resetDate: resetDate, duration: duration, now: now)
+}
+
+private func expectedRemainingPercentage(resetDate: Date, duration: TimeInterval, now: Date) -> Double {
     let startDate = resetDate.addingTimeInterval(-duration)
     let elapsed = now.timeIntervalSince(startDate)
     return clampPercentage(100 - ((elapsed / duration) * 100))
@@ -423,52 +427,62 @@ func shouldShowShortHorizonLock(for account: AccountSnapshot) -> Bool {
         && displayRemainingPercentage(for: account.primaryUsageWindow) > 0
 }
 
+private struct HeadroomKey {
+    let index: Int
+    let current: Int
+    let isFullPaid: Bool
+    let delta: Int
+    let resetDate: Date?
+
+    init(index: Int, account: AccountSnapshot, now: Date) {
+        self.index = index
+        let window = account.primaryUsageWindow
+        resetDate = parseISO8601Date(window.resetsAt)
+        current = resetDate.map { $0 <= now } == true ? 100 : remainingPercentage(for: window)
+        isFullPaid = current == 100 && !isPersonalPlan(account.plan)
+        if window.available, let resetDate, let duration = windowDuration(for: window) {
+            let expected = expectedRemainingPercentage(resetDate: resetDate, duration: duration, now: now)
+            delta = current - Int(round(expected))
+        } else {
+            delta = current
+        }
+    }
+}
+
 func sortedAccountsByHeadroom(
     _ accounts: [AccountSnapshot],
+    now: Date = Date(),
     displayName: (AccountSnapshot) -> String
 ) -> [AccountSnapshot] {
-    return accounts.sorted { left, right in
-        let leftWindow = left.primaryUsageWindow
-        let rightWindow = right.primaryUsageWindow
-        let leftCurrent = displayRemainingPercentage(for: leftWindow)
-        let rightCurrent = displayRemainingPercentage(for: rightWindow)
-        let leftIsFull = leftCurrent == 100
-        let rightIsFull = rightCurrent == 100
-        let leftIsEmpty = leftCurrent == 0
-        let rightIsEmpty = rightCurrent == 0
+    guard accounts.count > 1 else { return accounts }
 
-        if leftIsFull != rightIsFull {
-            return leftIsFull
+    var names: [Int: String] = [:]
+    func name(at index: Int) -> String {
+        if let name = names[index] { return name }
+        let name = displayName(accounts[index])
+        names[index] = name
+        return name
+    }
+
+    var keys = accounts.indices.map { HeadroomKey(index: $0, account: accounts[$0], now: now) }
+    keys.sort { left, right in
+        if (left.current == 100) != (right.current == 100) {
+            return left.current == 100
+        }
+        if left.isFullPaid != right.isFullPaid {
+            return left.isFullPaid
+        }
+        if (left.current == 0) != (right.current == 0) {
+            return left.current != 0
+        }
+        if left.delta != right.delta {
+            return left.delta > right.delta
+        }
+        if left.current != right.current {
+            return left.current > right.current
         }
 
-        if leftIsFull && rightIsFull {
-            let leftIsPaid = !isPersonalPlan(left.plan)
-            let rightIsPaid = !isPersonalPlan(right.plan)
-
-            if leftIsPaid != rightIsPaid {
-                return leftIsPaid
-            }
-        }
-
-        if leftIsEmpty != rightIsEmpty {
-            return !leftIsEmpty
-        }
-
-        let leftDelta = currentExpectationDelta(for: leftWindow)
-        let rightDelta = currentExpectationDelta(for: rightWindow)
-
-        if leftDelta != rightDelta {
-            return leftDelta > rightDelta
-        }
-
-        if leftCurrent != rightCurrent {
-            return leftCurrent > rightCurrent
-        }
-
-        let leftDate = parseISO8601Date(leftWindow.resetsAt)
-        let rightDate = parseISO8601Date(rightWindow.resetsAt)
-
-        switch (leftDate, rightDate) {
+        switch (left.resetDate, right.resetDate) {
         case let (leftDate?, rightDate?) where leftDate != rightDate:
             return leftDate < rightDate
         case (_?, nil):
@@ -476,9 +490,10 @@ func sortedAccountsByHeadroom(
         case (nil, _?):
             return false
         default:
-            return displayName(left).localizedCaseInsensitiveCompare(displayName(right)) == .orderedAscending
+            return name(at: left.index).localizedCaseInsensitiveCompare(name(at: right.index)) == .orderedAscending
         }
     }
+    return keys.map { accounts[$0.index] }
 }
 
 extension Color {
