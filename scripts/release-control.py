@@ -170,7 +170,7 @@ def publish(run_id, attempt, directory):
         with tempfile.NamedTemporaryFile(mode="w") as f:
             f.write(notes)
             f.flush()
-            cmd("gh", "release", "edit", tag, "--draft=false", "--latest", "--notes-file", f.name)
+            cmd("gh", "release", "edit", tag, "--title", tag, "--draft=false", "--latest", "--notes-file", f.name)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         out.write(f"tag={tag}\n")
     print(f"Published verified candidate {tag}.")
