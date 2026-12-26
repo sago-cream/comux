@@ -248,68 +248,45 @@ final class FormatTests: XCTestCase {
         }
     }
 
-    func testMenuBarUsesCurrentAccountAndDefaultsToFiveHours() {
-        let topAccount = AccountSnapshot(
-            accountId: "top",
-            label: "Top",
-            email: "top@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: true,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
+    private func menuAccount(
+        _ id: String, current: Bool?, weekly: Int, rolling: Int,
+        syncedAt: String = "2026-06-12T00:00:00Z",
+        rollingReset: String = "2099-06-12T05:00:00Z"
+    ) -> AccountSnapshot {
+        AccountSnapshot(
+            accountId: id, label: id, email: "\(id)@example.com",
+            workspaceId: nil, workspaceLabel: "Personal", plan: "Codex Pro",
+            source: "test", systemAuthProfileId: nil,
+            isCurrentSystemAccount: current, lastSyncedAt: syncedAt,
             weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 70,
-                limitMinutes: 100,
-                usedPercentage: 70,
+                available: true, label: "Weekly window",
+                usedMinutes: weekly, limitMinutes: 100, usedPercentage: Double(weekly),
                 resetsAt: "2099-06-19T00:00:00Z"
             ),
             rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 35,
-                limitMinutes: 100,
-                usedPercentage: 35,
-                resetsAt: "2099-06-12T05:00:00Z"
+                available: true, label: "Rolling 5-hour window",
+                usedMinutes: rolling, limitMinutes: 100, usedPercentage: Double(rolling),
+                resetsAt: rollingReset
             )
         )
-        let lowerRankedAccount = AccountSnapshot(
-            accountId: "lower",
-            label: "Lower",
-            email: "lower@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 80,
-                limitMinutes: 100,
-                usedPercentage: 80,
-                resetsAt: "2099-06-18T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
+    }
 
-        let accounts = [lowerRankedAccount, topAccount]
+    func testMenuBarUsesCurrentAccountAndDefaultsToFiveHours() {
+        let accounts = [
+            menuAccount("lower", current: false, weekly: 80, rolling: 10),
+            menuAccount("top", current: true, weekly: 70, rolling: 35),
+        ]
         XCTAssertEqual(menuBarUsageText(from: accounts), "65% (-35%)")
         XCTAssertEqual(menuBarUsageText(from: accounts, period: .weekly), "30% (-70%)")
         XCTAssertEqual(menuBarUsageText(from: accounts, period: .fiveHours), "65% (-35%)")
+    }
+
+    func testMenuBarUsageTextPrefersCurrentSystemPrimaryWindow() {
+        let stale = menuAccount("stale", current: false, weekly: 10, rolling: 100,
+                                rollingReset: "2026-06-12T05:00:00Z")
+        let current = menuAccount("current", current: true, weekly: 40, rolling: 72,
+                                  syncedAt: "2026-06-13T00:00:00Z")
+        XCTAssertEqual(menuBarUsageText(from: [stale, current]), "28% (-72%)")
     }
 
     func testMenuBarUsageTextFallsBackToWeeklyWhenFiveHourWindowIsMissing() {
@@ -343,62 +320,9 @@ final class FormatTests: XCTestCase {
     }
 
     func testMenuBarUsageTextHidesWhenNoAccountIsCurrent() {
-        let loggedOutAccount = AccountSnapshot(
-            accountId: "logged-out",
-            label: "Logged Out",
-            email: "logged-out@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-13T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 40,
-                limitMinutes: 100,
-                usedPercentage: 40,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 25,
-                limitMinutes: 100,
-                usedPercentage: 25,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
-        let historicalAccount = AccountSnapshot(
-            accountId: "historical",
-            label: "Historical",
-            email: "historical@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: nil,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 5,
-                limitMinutes: 100,
-                usedPercentage: 5,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
+        let loggedOutAccount = menuAccount("logged-out", current: false, weekly: 40, rolling: 25,
+                                           syncedAt: "2026-06-13T00:00:00Z")
+        let historicalAccount = menuAccount("historical", current: nil, weekly: 10, rolling: 5)
 
         XCTAssertNil(menuBarUsageText(from: [loggedOutAccount, historicalAccount]))
     }
