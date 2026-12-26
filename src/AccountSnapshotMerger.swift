@@ -189,7 +189,9 @@ struct AccountSnapshotMerger {
     }
 
     private func isBrokenSeatFallbackSnapshot(_ account: AccountSnapshot) -> Bool {
-        guard account.source == "live system auth" else {
+        guard account.source == "live system auth",
+              normalizedSystemAuthProfileID(account.systemAuthProfileId) != nil
+        else {
             return false
         }
 

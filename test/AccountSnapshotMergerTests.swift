@@ -120,6 +120,40 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertEqual(merged.accounts[0].isCurrentSystemAccount, false)
     }
 
+    func testMissingProfilesDoNotLinkAnUnrelatedWorkspaceToAFailedRefresh() throws {
+        let workspace = self.makeSnapshot(
+            accountId: "a@example.com::workspace-a",
+            email: "a@example.com",
+            workspaceId: "workspace-a",
+            workspaceLabel: "Workspace A",
+            source: "live system auth",
+            isCurrentSystemAccount: true
+        )
+        let fallback = self.makeSnapshot(
+            accountId: "b@example.com",
+            email: "b@example.com",
+            workspaceId: nil,
+            workspaceLabel: "Personal",
+            source: "live system auth",
+            isCurrentSystemAccount: true,
+            weeklyAvailable: false
+        )
+
+        let merged = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: [workspace]),
+            incoming: [fallback],
+            systemStateWasRefreshed: true
+        )
+
+        let preserved = try XCTUnwrap(merged.accounts.first { $0.accountId == workspace.accountId })
+        XCTAssertEqual(preserved.email, workspace.email)
+        XCTAssertEqual(preserved.isCurrentSystemAccount, false)
+        let current = try XCTUnwrap(merged.accounts.first { $0.isCurrentSystemAccount == true })
+        XCTAssertEqual(current.accountId, fallback.accountId)
+        XCTAssertNil(current.workspaceId)
+        XCTAssertFalse(current.weeklyWindow.available)
+    }
+
     func testSeatSwapFallbackPreservesWorkspaceBackedMetadata() {
         let merger = AccountSnapshotMerger()
         let existingWorkspaceSeat = self.makeSnapshot(
