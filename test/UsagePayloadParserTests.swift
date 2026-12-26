@@ -45,6 +45,25 @@ final class UsagePayloadParserTests: XCTestCase {
         }
     }
 
+    func testAcceptsCombinedUsageOnHTTPSuccess() throws {
+        let data = try self.jsonData([
+            "account_id": "workspace-a",
+            "email": "person@example.com",
+            "plan_type": "team",
+            "rate_limit": ["primary_window": ["limit_window_seconds": 18_000, "reset_at": 1_000, "used_percent": 50]],
+        ])
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: nil
+        ))
+
+        let payload = try UsagePayloadParser.parse(data: data, response: response)
+        XCTAssertEqual(payload["account_id"] as? String, "workspace-a")
+        XCTAssertEqual(payload["email"] as? String, "person@example.com")
+    }
+
     func testAcceptsIdentityAndUsageIndependently() throws {
         for field in ["account_id", "email", "plan_type"] {
             let data = try self.jsonData([field: "value"])
