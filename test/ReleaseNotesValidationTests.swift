@@ -37,15 +37,17 @@ final class ReleaseNotesValidationTests: XCTestCase {
         process.standardInput = input
         process.standardError = error
 
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         try process.run()
         input.fileHandleForWriting.write(Data(notes.utf8))
         try input.fileHandleForWriting.close()
-        process.waitUntilExit()
 
         let errorText = String(
             decoding: error.fileHandleForReading.readDataToEndOfFile(),
             as: UTF8.self
         )
+        finished.wait()
         return (process.terminationStatus, errorText)
     }
 }

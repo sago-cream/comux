@@ -175,29 +175,6 @@ func resetPaceText(for window: UsageWindow) -> String {
     return "\(deltaText) • Resets in \(formatCountdown(window.resetsAt))"
 }
 
-func resetCreditsSummaryText(for resetCredits: CodexResetCredits?) -> String? {
-    guard let resetCredits else {
-        return "Resets unavailable"
-    }
-
-    guard resetCredits.availableCount > 0 else {
-        return "No resets available"
-    }
-
-    let availableText = resetCredits.availableCount == 1
-        ? "1 reset available"
-        : "\(resetCredits.availableCount) resets available"
-
-    guard let nextExpiresAt = resetCredits.nextExpiresAt,
-          let expiryDate = parseISO8601Date(nextExpiresAt),
-          expiryDate > Date()
-    else {
-        return availableText
-    }
-
-    return "\(availableText) • next expires in \(formatCountdown(nextExpiresAt))"
-}
-
 func currentExpectationDelta(for window: UsageWindow) -> Int {
     displayRemainingPercentage(for: window) - Int(round(expectedRemainingPercentage(for: window)))
 }
