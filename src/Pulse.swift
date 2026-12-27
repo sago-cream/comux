@@ -158,6 +158,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func performSyncNow() async {
+        self.removalSuppressions.beginRefresh()
         let config = self.accountConfigStore.load()
         var incomingSnapshots: [AccountSnapshot] = []
         var didRefreshSystemState = false
@@ -184,7 +185,12 @@ final class PulseCoordinator: ObservableObject {
         ) { [self] account in
             try? await self.buildCookieSnapshot(for: account)
         }
-        incomingSnapshots.append(contentsOf: configuredSnapshots?.compactMap { $0 } ?? [])
+        // The ordered results correspond to the config captured before the first suspension.
+        for (account, snapshot) in zip(config.accounts, configuredSnapshots ?? []) {
+            if let snapshot, !self.removalSuppressions.shouldDiscardReply(snapshot, requestedBy: account) {
+                incomingSnapshots.append(snapshot)
+            }
+        }
 
         if RefreshPublicationPolicy.shouldPublish(
             snapshotCount: incomingSnapshots.count,
@@ -979,13 +985,26 @@ private struct AuthFileSignature: Equatable {
 
 struct AccountRemovalSuppressions {
     private var systemAuthIdentities = Set<String>()
+    private var removedThisRefresh = Set<String>()
+
+    mutating func beginRefresh() {
+        self.removedThisRefresh.removeAll()
+    }
 
     mutating func suppressRemoval(of account: AccountSnapshot) {
+        let identity = AccountRemovalResolver.identity(for: account)
+        self.removedThisRefresh.insert(identity)
         guard AccountRemovalResolver.shouldSuppressRefreshAfterRemoval(account) else {
             return
         }
 
-        self.systemAuthIdentities.insert(AccountRemovalResolver.identity(for: account))
+        self.systemAuthIdentities.insert(identity)
+    }
+
+    func shouldDiscardReply(_ snapshot: AccountSnapshot, requestedBy account: AccountConfig) -> Bool {
+        guard !self.removedThisRefresh.isEmpty else { return false }
+        return self.removedThisRefresh.contains(AccountIdentity.key(for: account).storageKey)
+            || self.removedThisRefresh.contains(AccountRemovalResolver.identity(for: snapshot))
     }
 
     mutating func clearSystemAuthSuppressions() {
@@ -1009,13 +1028,6 @@ enum AccountRemovalResolver {
         account.source == self.liveSystemAuthSource
     }
 
-    static func configAccountID(for account: AccountSnapshot, in config: PulseConfig) -> String? {
-        let accountIdentity = identity(for: account)
-        return config.accounts.first(where: {
-            AccountIdentity.key(for: $0).storageKey == accountIdentity
-        })?.id
-    }
-
     static func removableAccountIDs(for accounts: [AccountSnapshot]) -> Set<String> {
         Set(accounts.map(\.accountId))
     }
@@ -1026,13 +1038,8 @@ enum AccountRemovalResolver {
         config: PulseConfig
     ) -> (cache: CachePayload, config: PulseConfig) {
         let removedIdentity = identity(for: account)
-        let configAccountID = configAccountID(for: account, in: config)
-        let filteredConfigAccounts = config.accounts.filter { configAccount in
-            guard let configAccountID else {
-                return true
-            }
-
-            return configAccount.id != configAccountID
+        let filteredConfigAccounts = config.accounts.filter {
+            AccountIdentity.key(for: $0).storageKey != removedIdentity
         }
         let filteredAccounts = cache.accounts.filter { candidate in
             candidate.accountId != account.accountId && identity(for: candidate) != removedIdentity
