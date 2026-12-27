@@ -212,6 +212,29 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertEqual(Set(replay.accounts.map(\.accountId)), Set(result.accounts.map(\.accountId)))
     }
 
+    func testUniqueWorkspaceRetainsCurrentStatusInEitherReplayOrder() {
+        let seat = self.makeSnapshot(
+            accountId: "a@example.test::org-a", email: "a@example.test",
+            workspaceId: "org-a", workspaceLabel: "Team", source: "live system auth",
+            isCurrentSystemAccount: false, systemAuthProfileId: "profile", weeklyUsedMinutes: 71
+        )
+        let failed = self.makeSnapshot(
+            accountId: "a@example.test", email: " A@EXAMPLE.TEST ",
+            workspaceId: nil, workspaceLabel: "", plan: "Codex Free", source: "live system auth",
+            isCurrentSystemAccount: true, systemAuthProfileId: "PROFILE",
+            weeklyAvailable: false, rollingAvailable: false
+        )
+        for batch in [[failed, seat], [seat, failed]] {
+            let result = AccountSnapshotMerger().merge(
+                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                incoming: batch
+            )
+            XCTAssertEqual(result.accounts.map(\.accountId), [seat.accountId])
+            XCTAssertEqual(result.accounts.first?.isCurrentSystemAccount, true)
+            XCTAssertEqual(result.accounts.first?.weeklyWindow.usedMinutes, 71)
+        }
+    }
+
     func testSeatSwapFallbackPreservesWorkspaceBackedMetadata() {
         let merger = AccountSnapshotMerger()
         let existingWorkspaceSeat = self.makeSnapshot(

@@ -28,12 +28,17 @@ struct AccountSnapshotMerger {
             }
         }
 
-        var mergedAccounts = self.collapsedBrokenSystemSnapshots(
-            in: self.discardingSupersededSystemSnapshots(
-                Array(existingByIdentity.values),
-                incoming: incoming
-            )
+        let retained = self.discardingSupersededSystemSnapshots(
+            Array(existingByIdentity.values),
+            incoming: incoming
         )
+        var mergedAccounts = retained.filter { account in
+            guard let seat = self.uniqueFallbackSeat(for: account, in: retained) else { return true }
+            if activeIdentity == account.accountId {
+                activeIdentity = seat.accountId
+            }
+            return false
+        }
 
         if let activeIdentity {
             mergedAccounts = mergedAccounts.map { account in
@@ -205,12 +210,6 @@ struct AccountSnapshotMerger {
         return workspaceID == nil
             && workspace == "Personal"
             && !account.weeklyWindow.available
-    }
-
-    private func collapsedBrokenSystemSnapshots(
-        in accounts: [AccountSnapshot]
-    ) -> [AccountSnapshot] {
-        accounts.filter { self.uniqueFallbackSeat(for: $0, in: accounts) == nil }
     }
 
     private func snapshotRecency(_ account: AccountSnapshot) -> Date {
