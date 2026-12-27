@@ -480,6 +480,21 @@ final class HeadroomFormatTests: XCTestCase {
         )
     }
 
+    func testResetBetweenComparatorReadsUsesUpdatedTime() {
+        let rows = [
+            account("soon", used: 100, reset: "1970-01-01T00:00:01Z"),
+            account("later", used: 50, reset: "1970-01-01T00:00:50Z"),
+        ]
+        var reads = 0
+        func tick() -> Date {
+            reads += 1
+            return now.addingTimeInterval(reads == 1 ? 0 : 1)
+        }
+        let sorted = sortedAccountsByHeadroom(rows, clock: tick) { $0.label }
+        XCTAssertEqual(sorted.map(\.label), ["soon", "later"])
+        XCTAssertEqual(reads, 2)
+    }
+
     func testHeadroomUsesOneResetBoundaryAndPrioritizesFullPaidAndNonemptyRows() {
         let rows = [
             account("empty", used: .greatestFiniteMagnitude),
@@ -488,7 +503,7 @@ final class HeadroomFormatTests: XCTestCase {
             account("paid", used: 0, reset: "1970-01-01T00:01:40Z"),
             account("reset", used: 100, reset: "1970-01-01T00:00:00Z"),
         ]
-        let sorted = sortedAccountsByHeadroom(rows, now: now) { _ in
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
             XCTFail("No name tie-break needed")
             return ""
         }
@@ -503,14 +518,14 @@ final class HeadroomFormatTests: XCTestCase {
             account("higher", used: 40, reset: "1970-01-01T00:00:20Z"),
             account("ahead", used: 50),
         ]
-        let sorted = sortedAccountsByHeadroom(rows, now: now) { $0.label }
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { $0.label }
         XCTAssertEqual(sorted.map(\.label), ["ahead", "higher", "earlier", "later", "invalid"])
     }
 
     func testHeadroomKeepsStableNameTiesAndResolvesEachNameOnce() {
         let rows = (0..<2000).map { account(String($0), used: 30) }
         var calls = 0
-        let sorted = sortedAccountsByHeadroom(rows, now: now) { row in
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { row in
             calls += 1
             return row.label == "1999" ? "Alpha" : (row.label == "0" ? "beta" : "Beta")
         }
@@ -521,7 +536,7 @@ final class HeadroomFormatTests: XCTestCase {
     func testHeadroomHandlesEmptyAndSingleRows() {
         let row = account("only", used: 0)
         for rows in [[], [row]] {
-            let sorted = sortedAccountsByHeadroom(rows, now: now) { _ in
+            let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
                 XCTFail("No comparison needed")
                 return ""
             }

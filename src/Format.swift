@@ -429,29 +429,35 @@ func shouldShowShortHorizonLock(for account: AccountSnapshot) -> Bool {
 
 private struct HeadroomKey {
     let index: Int
-    let current: Int
-    let isFullPaid: Bool
-    let delta: Int
+    let remaining: Int
     let resetDate: Date?
+    let duration: TimeInterval?
 
-    init(index: Int, account: AccountSnapshot, now: Date) {
+    init(index: Int, account: AccountSnapshot) {
         self.index = index
         let window = account.primaryUsageWindow
+        remaining = remainingPercentage(for: window)
         resetDate = parseISO8601Date(window.resetsAt)
-        current = resetDate.map { $0 <= now } == true ? 100 : remainingPercentage(for: window)
-        isFullPaid = current == 100 && !isPersonalPlan(account.plan)
-        if window.available, let resetDate, let duration = windowDuration(for: window) {
-            let expected = expectedRemainingPercentage(resetDate: resetDate, duration: duration, now: now)
-            delta = current - Int(round(expected))
-        } else {
-            delta = current
-        }
+        duration = window.available ? windowDuration(for: window) : nil
+    }
+
+    func current(at now: Date) -> Int {
+        resetDate.map { $0 <= now } == true ? 100 : remaining
+    }
+
+    func delta(clock: () -> Date) -> Int {
+        // Match currentExpectationDelta's separate reads even if a reset occurs between them.
+        let current = current(at: clock())
+        let now = clock()
+        guard let resetDate, let duration else { return current }
+        let expected = expectedRemainingPercentage(resetDate: resetDate, duration: duration, now: now)
+        return current - Int(round(expected))
     }
 }
 
 func sortedAccountsByHeadroom(
     _ accounts: [AccountSnapshot],
-    now: Date = Date(),
+    clock: () -> Date = { Date() },
     displayName: (AccountSnapshot) -> String
 ) -> [AccountSnapshot] {
     guard accounts.count > 1 else { return accounts }
@@ -464,22 +470,28 @@ func sortedAccountsByHeadroom(
         return name
     }
 
-    var keys = accounts.indices.map { HeadroomKey(index: $0, account: accounts[$0], now: now) }
+    var keys = accounts.indices.map { HeadroomKey(index: $0, account: accounts[$0]) }
     keys.sort { left, right in
-        if (left.current == 100) != (right.current == 100) {
-            return left.current == 100
+        let leftCurrent = left.current(at: clock())
+        let rightCurrent = right.current(at: clock())
+        if (leftCurrent == 100) != (rightCurrent == 100) {
+            return leftCurrent == 100
         }
-        if left.isFullPaid != right.isFullPaid {
-            return left.isFullPaid
+        if leftCurrent == 100 && rightCurrent == 100 {
+            let leftPaid = !isPersonalPlan(accounts[left.index].plan)
+            let rightPaid = !isPersonalPlan(accounts[right.index].plan)
+            if leftPaid != rightPaid { return leftPaid }
         }
-        if (left.current == 0) != (right.current == 0) {
-            return left.current != 0
+        if (leftCurrent == 0) != (rightCurrent == 0) {
+            return leftCurrent != 0
         }
-        if left.delta != right.delta {
-            return left.delta > right.delta
+        let leftDelta = left.delta(clock: clock)
+        let rightDelta = right.delta(clock: clock)
+        if leftDelta != rightDelta {
+            return leftDelta > rightDelta
         }
-        if left.current != right.current {
-            return left.current > right.current
+        if leftCurrent != rightCurrent {
+            return leftCurrent > rightCurrent
         }
 
         switch (left.resetDate, right.resetDate) {
