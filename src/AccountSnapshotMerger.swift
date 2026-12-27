@@ -29,10 +29,18 @@ struct AccountSnapshotMerger {
                     }
                 }
                 let profile = normalizedSystemAuthProfileID(snapshot.systemAuthProfileId)
-                cached = seatsByProfile?[profile]?.compactMap { existingByIdentity[$0] }.max {
-                    (formatter.date(from: $0.lastSyncedAt) ?? .distantPast)
-                        < (formatter.date(from: $1.lastSyncedAt) ?? .distantPast)
-                } ?? cached
+                if let seats = seatsByProfile?[profile], let first = seats.first {
+                    if seats.count == 1 {
+                        cached = existingByIdentity[first]
+                    } else {
+                        // max keeps the first equal timestamp. Preserve the original dictionary
+                        // traversal for multiple seats, including when all dates are invalid.
+                        cached = existingByIdentity.values.lazy.filter { seats.contains($0.accountId) }.max {
+                            (formatter.date(from: $0.lastSyncedAt) ?? .distantPast)
+                                < (formatter.date(from: $1.lastSyncedAt) ?? .distantPast)
+                        } ?? cached
+                    }
+                }
             }
 
             let mergedSnapshot = self.mergedIncomingSnapshot(snapshot, existing: cached)

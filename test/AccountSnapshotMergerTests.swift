@@ -603,6 +603,38 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertEqual(result.accounts.first { $0.accountId == "seat" }?.systemAuthProfileId, "new")
     }
 
+    func testTiedFallbackPreservesDictionaryTraversal() {
+        for timestamp in ["bad", "2026-01-01T00:00:00Z"] {
+            for count in 2...16 {
+                let history = (0..<count).map { index in
+                    makeSnapshot(
+                        accountId: "seat-\(index)", email: "a@example.invalid", workspaceId: "org-\(index)",
+                        workspaceLabel: "Team", source: "live system auth", isCurrentSystemAccount: false,
+                        systemAuthProfileId: "p", lastSyncedAt: timestamp
+                    )
+                }
+                let failed = makeSnapshot(
+                    accountId: "failed", email: "a@example.invalid", workspaceId: nil,
+                    workspaceLabel: "Personal", source: "live system auth", isCurrentSystemAccount: true,
+                    systemAuthProfileId: "p", weeklyAvailable: false, rollingAvailable: false
+                )
+                let result = AccountSnapshotMerger().merge(
+                    existing: CachePayload(meta: CacheMeta(source: "test"), accounts: history),
+                    incoming: [failed]
+                )
+                XCTAssertEqual(result.accounts.count, count)
+                let current = result.accounts.filter { $0.isCurrentSystemAccount == true }
+                XCTAssertEqual(current.count, 1)
+                // Independent dictionaries share their iteration order only with deterministic hashing.
+                if ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1" {
+                    var original: [String: AccountSnapshot] = [:]
+                    for seat in history { original[seat.accountId] = seat }
+                    XCTAssertEqual(current.first?.accountId, original.values.first?.accountId)
+                }
+            }
+        }
+    }
+
     private func makeSnapshot(
         accountId: String,
         email: String,
