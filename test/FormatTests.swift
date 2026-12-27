@@ -73,6 +73,22 @@ final class FormatTests: XCTestCase {
         XCTAssertEqual(usageHeadlineText(for: window, now: now), "80% (+9%)")
     }
 
+    func testExhaustedWindowRestoresUsageAtTheResetInstant() {
+        let reset = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = UsageWindow(
+            available: true,
+            label: "Weekly window",
+            usedMinutes: 100,
+            limitMinutes: 100,
+            usedPercentage: 100,
+            resetsAt: reset.ISO8601Format()
+        )
+
+        XCTAssertEqual(percentageText(for: window, now: reset.addingTimeInterval(-0.001)), "0%")
+        XCTAssertEqual(percentageText(for: window, now: reset), "100%")
+        XCTAssertEqual(usageWindowResetText(for: window, now: reset), "Fresh")
+    }
+
     func testFreshUsageWindowOmitsVarianceAndShowsFreshResetState() {
         let now = ISO8601DateFormatter().date(from: "2026-07-18T00:00:00Z")!
         let window = UsageWindow(
