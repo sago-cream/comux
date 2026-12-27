@@ -95,6 +95,33 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(resetCreditsCountText(for: decoded.resetCredits), "2 resets available")
     }
 
+    func testFiveHourWindowUsesDurationThenAnExactLabelToken() {
+        func window(_ label: String, hours: Int? = nil) -> UsageWindow {
+            UsageWindow(
+                durationSeconds: hours.map { $0 * 3600 },
+                available: true, label: label, usedMinutes: 0, limitMinutes: 100,
+                usedPercentage: 0, resetsAt: ""
+            )
+        }
+
+        let longer = [window("15-hour window"), window("25h"), window("1.5h")]
+        for item in longer {
+            XCTAssertNil(windowDuration(for: item), item.label)
+            XCTAssertEqual(displayWindowLabel(for: item), item.label)
+        }
+        for valid in [window("Rolling 5-hour window"), window("5H"), window("Primary", hours: 5)] {
+            let snapshot = AccountSnapshot(
+                accountId: "account", label: "Account", email: "person@example.com",
+                workspaceId: nil, workspaceLabel: "", plan: "Codex Pro", source: "test",
+                systemAuthProfileId: nil, isCurrentSystemAccount: true, lastSyncedAt: "",
+                usageWindows: longer + [window("5h", hours: 15), valid]
+            )
+            XCTAssertEqual(snapshot.fiveHourWindow, valid)
+            XCTAssertEqual(windowDuration(for: valid), 18_000)
+            XCTAssertEqual(displayWindowLabel(for: valid), "5h")
+        }
+    }
+
     func testPrimaryWindowPrefersAvailableLongHorizon() {
         let availableWeekly = UsageWindow(
             id: "weekly",
