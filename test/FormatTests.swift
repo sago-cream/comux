@@ -327,3 +327,85 @@ final class FormatTests: XCTestCase {
         XCTAssertNil(menuBarUsageText(from: [loggedOutAccount, historicalAccount]))
     }
 }
+
+final class HeadroomFormatTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 0)
+
+    private func account(
+        _ id: String, used: Double, reset: String = "", plan: String = "team", available: Bool = true
+    ) -> AccountSnapshot {
+        let window = UsageWindow(
+            id: "weekly", scope: .longHorizon, durationSeconds: 100, available: available,
+            label: "Weekly", usedMinutes: 0, limitMinutes: 100, usedPercentage: used, resetsAt: reset
+        )
+        return AccountSnapshot(
+            accountId: id, label: id, email: "\(id)@example.invalid", workspaceId: nil,
+            workspaceLabel: "Dev", plan: plan, source: "test", systemAuthProfileId: nil,
+            isCurrentSystemAccount: false, lastSyncedAt: "", usageWindows: [window], resetCredits: nil
+        )
+    }
+
+    func testResetBetweenComparatorReadsUsesUpdatedTime() {
+        let rows = [
+            account("soon", used: 100, reset: "1970-01-01T00:00:01Z"),
+            account("later", used: 50, reset: "1970-01-01T00:00:50Z"),
+        ]
+        var reads = 0
+        func tick() -> Date {
+            reads += 1
+            return now.addingTimeInterval(reads == 1 ? 0 : 1)
+        }
+        let sorted = sortedAccountsByHeadroom(rows, clock: tick) { $0.label }
+        XCTAssertEqual(sorted.map(\.label), ["soon", "later"])
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testHeadroomUsesOneResetBoundaryAndPrioritizesFullPaidAndNonemptyRows() {
+        let rows = [
+            account("empty", used: .greatestFiniteMagnitude),
+            account("behind", used: 99, reset: "1970-01-01T00:01:40Z"),
+            account("personal", used: 100, reset: "1969-12-31T23:59:59Z", plan: "Plus"),
+            account("paid", used: 0, reset: "1970-01-01T00:01:40Z"),
+            account("reset", used: 100, reset: "1970-01-01T00:00:00Z"),
+        ]
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
+            XCTFail("No name tie-break needed")
+            return ""
+        }
+        XCTAssertEqual(sorted.map(\.label), ["reset", "paid", "personal", "behind", "empty"])
+    }
+
+    func testHeadroomBreaksDeltaTiesByRemainingThenValidEarlierReset() {
+        let rows = [
+            account("invalid", used: 60, reset: "bad"),
+            account("later", used: 60, reset: "1970-01-01T00:00:30Z", available: false),
+            account("earlier", used: 60, reset: "1970-01-01T00:00:10Z", available: false),
+            account("higher", used: 40, reset: "1970-01-01T00:00:20Z"),
+            account("ahead", used: 50),
+        ]
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { $0.label }
+        XCTAssertEqual(sorted.map(\.label), ["ahead", "higher", "earlier", "later", "invalid"])
+    }
+
+    func testHeadroomKeepsStableNameTiesAndResolvesEachNameOnce() {
+        let rows = (0..<2000).map { account(String($0), used: 30) }
+        var calls = 0
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { row in
+            calls += 1
+            return row.label == "1999" ? "Alpha" : (row.label == "0" ? "beta" : "Beta")
+        }
+        XCTAssertEqual(calls, rows.count)
+        XCTAssertEqual(sorted.map(\.label), ["1999"] + rows.dropLast().map(\.label))
+    }
+
+    func testHeadroomHandlesEmptyAndSingleRows() {
+        let row = account("only", used: 0)
+        for rows in [[], [row]] {
+            let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
+                XCTFail("No comparison needed")
+                return ""
+            }
+            XCTAssertEqual(sorted.map(\.label), rows.map(\.label))
+        }
+    }
+}
