@@ -667,6 +667,82 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertNotNil(merged.accounts.first(where: { $0.accountId == newerNonCurrentPersonal.accountId }))
     }
 
+    func testSupersessionRequiresSameEmailAndWorkspace() {
+        func seat(_ id: String, _ email: String, _ profile: String, _ workspace: String = "org-a",
+                  source: String = "live system auth") -> AccountSnapshot {
+            self.makeSnapshot(
+                accountId: id, email: email, workspaceId: workspace, workspaceLabel: "Dev",
+                source: source, isCurrentSystemAccount: id == "new", systemAuthProfileId: profile
+            )
+        }
+
+        let history = [
+            seat("by-profile", "old@example.com", " P "),
+            seat("by-email", " A@example.com ", "old"),
+            seat("other", "a@example.com", "p", "org-b"),
+            seat("unrelated", "b@example.com", "q"),
+            seat("cookie", "a@example.com", "p", source: "cookie"),
+        ]
+        let result = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: history),
+            incoming: [seat("new", "a@example.com", "p", "ORG-A")]
+        )
+
+        XCTAssertEqual(Set(result.accounts.map(\.accountId)), ["new", "by-profile", "other", "unrelated", "cookie"])
+    }
+
+    func testFailedRefreshTracksProfileReassignmentWithinBatch() {
+        func update(_ id: String, _ profile: String, workspace: String? = nil) -> AccountSnapshot {
+            self.makeSnapshot(
+                accountId: id, email: "a@example.com", workspaceId: workspace,
+                workspaceLabel: workspace == nil ? "Personal" : "Dev",
+                source: "live system auth", isCurrentSystemAccount: false,
+                systemAuthProfileId: profile, weeklyAvailable: workspace != nil,
+                rollingAvailable: workspace != nil
+            )
+        }
+
+        let result = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: [
+                update("seat", "old", workspace: "org-a"),
+            ]),
+            incoming: [
+                update("first-failure", "old"),
+                update("seat", "new", workspace: "org-a"),
+                update("old-failure", "old"),
+                update("new-failure", "new"),
+            ]
+        )
+
+        XCTAssertEqual(Set(result.accounts.map(\.accountId)), ["seat", "old-failure"])
+        XCTAssertEqual(result.accounts.first { $0.accountId == "seat" }?.systemAuthProfileId, "new")
+    }
+
+    func testTiedFallbackPreservesEveryAmbiguousSeat() {
+        for timestamp in ["bad", "2026-01-01T00:00:00Z"] {
+            for count in 2...16 {
+                let history = (0..<count).map { index in
+                    makeSnapshot(
+                        accountId: "seat-\(index)", email: "a@example.invalid", workspaceId: "org-\(index)",
+                        workspaceLabel: "Team", source: "live system auth", isCurrentSystemAccount: false,
+                        systemAuthProfileId: "p", lastSyncedAt: timestamp
+                    )
+                }
+                let failed = makeSnapshot(
+                    accountId: "failed", email: "a@example.invalid", workspaceId: nil,
+                    workspaceLabel: "Personal", source: "live system auth", isCurrentSystemAccount: true,
+                    systemAuthProfileId: "p", weeklyAvailable: false, rollingAvailable: false
+                )
+                let result = AccountSnapshotMerger().merge(
+                    existing: CachePayload(meta: CacheMeta(source: "test"), accounts: history),
+                    incoming: [failed]
+                )
+                XCTAssertEqual(Set(result.accounts.map(\.accountId)), Set(history.map(\.accountId) + ["failed"]))
+                XCTAssertEqual(result.accounts.filter { $0.isCurrentSystemAccount == true }.map(\.accountId), ["failed"])
+            }
+        }
+    }
+
     private func makeSnapshot(
         accountId: String,
         email: String,
