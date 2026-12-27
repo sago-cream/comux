@@ -18,7 +18,6 @@ final class BoundedConcurrencyTests: XCTestCase {
                     )
                 )
             }
-            try await Task.sleep(for: .milliseconds(6 - workspace))
             return workspace
         }
 
@@ -52,7 +51,10 @@ final class BoundedConcurrencyTests: XCTestCase {
             limit: 2
         ) { value in
             await probe.enter()
-            try await Task.sleep(for: .milliseconds(10 * (6 - value)))
+            // Hold the first item until the second finishes and frees its slot.
+            if value < 2 {
+                try await probe.waitForStarts(value == 0 ? 3 : 2)
+            }
             await probe.leave()
             return value
         }
@@ -78,12 +80,25 @@ final class BoundedConcurrencyTests: XCTestCase {
 }
 
 private actor ConcurrencyProbe {
+    private var starts = 0
     private var active = 0
     private(set) var maximumActive = 0
 
     func enter() {
+        self.starts += 1
         self.active += 1
         self.maximumActive = max(self.maximumActive, self.active)
+    }
+
+    func waitForStarts(_ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while starts < count {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Expected at least \(count) operations to start")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
     }
 
     func leave() {

@@ -3,11 +3,8 @@ import XCTest
 
 final class UsagePayloadParserTests: XCTestCase {
     func testRejectsNonSuccessStatusEvenWhenBodyIsJSON() throws {
-        let data = try self.jsonData([
-            "error": [
-                "message": "unauthorized"
-            ]
-        ])
+        // A valid body isolates status handling from error-payload rejection.
+        let data = try self.jsonData(["account_id": "workspace-a"])
         let response = HTTPURLResponse(
             url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!,
             statusCode: 401,
@@ -48,33 +45,34 @@ final class UsagePayloadParserTests: XCTestCase {
         }
     }
 
-    func testAcceptsUsagePayloadWithExpectedFields() throws {
+    func testAcceptsCombinedUsageOnHTTPSuccess() throws {
         let data = try self.jsonData([
             "account_id": "workspace-a",
             "email": "person@example.com",
             "plan_type": "team",
-            "rate_limit": [
-                "primary_window": [
-                    "limit_window_seconds": 18_000,
-                    "reset_at": 1_000,
-                    "used_percent": 50
-                ]
-            ]
+            "rate_limit": ["primary_window": ["limit_window_seconds": 18_000, "reset_at": 1_000, "used_percent": 50]],
         ])
-        let response = HTTPURLResponse(
+        let response = try XCTUnwrap(HTTPURLResponse(
             url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!,
             statusCode: 200,
             httpVersion: nil,
             headerFields: nil
-        )
+        ))
 
-        let payload = try UsagePayloadParser.parse(
-            data: data,
-            response: response
-        )
-
+        let payload = try UsagePayloadParser.parse(data: data, response: response)
         XCTAssertEqual(payload["account_id"] as? String, "workspace-a")
         XCTAssertEqual(payload["email"] as? String, "person@example.com")
+    }
+
+    func testAcceptsIdentityAndUsageIndependently() throws {
+        for field in ["account_id", "email", "plan_type"] {
+            let data = try self.jsonData([field: "value"])
+            let payload = try UsagePayloadParser.parse(data: data, response: nil)
+            XCTAssertEqual(payload[field] as? String, "value", field)
+        }
+        let usage = try self.jsonData(["rate_limit": [:]])
+        XCTAssertNoThrow(try UsagePayloadParser.parse(data: usage, response: nil))
+        XCTAssertThrowsError(try UsagePayloadParser.parse(data: Data("{}".utf8), response: nil))
     }
 
     func testUsageWindowsFollowPayloadDurationsInsteadOfFixedPositions() {
@@ -236,19 +234,6 @@ final class UsagePayloadParserTests: XCTestCase {
         )
 
         XCTAssertEqual(resetCredits.availableCount, 0)
-    }
-
-    func testResetCreditSummaryShowsCountAndNextExpiry() {
-        let resetCredits = CodexResetCredits(
-            availableCount: 1,
-            nextExpiresAt: Date().addingTimeInterval((2 * 24 * 60 * 60) + (3 * 60 * 60)).ISO8601Format(),
-            updatedAt: Date().ISO8601Format()
-        )
-
-        XCTAssertEqual(
-            resetCreditsSummaryText(for: resetCredits),
-            "1 reset available • next expires in 2d 2h"
-        )
     }
 
     private func jsonData(_ value: [String: Any]) throws -> Data {

@@ -120,6 +120,121 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertEqual(merged.accounts[0].isCurrentSystemAccount, false)
     }
 
+    func testMissingProfilesDoNotLinkAnUnrelatedWorkspaceToAFailedRefresh() throws {
+        let workspace = self.makeSnapshot(
+            accountId: "a@example.com::workspace-a",
+            email: "a@example.com",
+            workspaceId: "workspace-a",
+            workspaceLabel: "Workspace A",
+            source: "live system auth",
+            isCurrentSystemAccount: true
+        )
+        let fallback = self.makeSnapshot(
+            accountId: "b@example.com",
+            email: "b@example.com",
+            workspaceId: nil,
+            workspaceLabel: "Personal",
+            source: "live system auth",
+            isCurrentSystemAccount: true,
+            weeklyAvailable: false
+        )
+
+        let merged = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: [workspace]),
+            incoming: [fallback],
+            systemStateWasRefreshed: true
+        )
+
+        let preserved = try XCTUnwrap(merged.accounts.first { $0.accountId == workspace.accountId })
+        XCTAssertEqual(preserved.email, workspace.email)
+        XCTAssertEqual(preserved.isCurrentSystemAccount, false)
+        let current = try XCTUnwrap(merged.accounts.first { $0.isCurrentSystemAccount == true })
+        XCTAssertEqual(current.accountId, fallback.accountId)
+        XCTAssertNil(current.workspaceId)
+        XCTAssertFalse(current.weeklyWindow.available)
+    }
+
+    func testSharedProfileCannotMoveOrDiscardAnotherEmailsWorkspace() throws {
+        let original = self.makeSnapshot(
+            accountId: "a@example.com::org-a", email: "a@example.com",
+            workspaceId: "org-a", workspaceLabel: "Team",
+            source: "live system auth", isCurrentSystemAccount: false,
+            systemAuthProfileId: "shared", weeklyUsedMinutes: 71
+        )
+        for slot in [nil, "org-a"] as [String?] {
+            let incoming = self.makeSnapshot(
+                accountId: slot.map { "b@example.com::" + $0 } ?? "b@example.com",
+                email: "b@example.com", workspaceId: slot, workspaceLabel: slot == nil ? "" : "Team",
+                plan: slot == nil ? "Codex Free" : "Codex Team",
+                source: "live system auth", isCurrentSystemAccount: true,
+                systemAuthProfileId: " SHARED ", weeklyAvailable: slot != nil, rollingAvailable: slot != nil
+            )
+            // Cache compaction replays saved snapshots in label order.
+            for batch in [[original, incoming], [incoming, original]] {
+                let result = AccountSnapshotMerger().merge(
+                    existing: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                    incoming: batch
+                )
+                let saved = try XCTUnwrap(result.accounts.first { $0.accountId == original.accountId })
+                XCTAssertEqual(saved.email, original.email)
+                XCTAssertEqual(saved.weeklyWindow.usedMinutes, 71)
+                let active = try XCTUnwrap(result.accounts.first { $0.isCurrentSystemAccount == true })
+                XCTAssertEqual(active.accountId, incoming.accountId)
+                XCTAssertEqual(active.weeklyWindow.available, slot != nil)
+            }
+        }
+    }
+
+    func testAmbiguousFallbackKeepsBothWorkspacesAndUnscopedHistory() {
+        let seats = ["org-a", "org-b"].map { id in
+            self.makeSnapshot(
+                accountId: "a@example.com::" + id, email: "a@example.com",
+                workspaceId: id, workspaceLabel: "Team",
+                source: "live system auth", isCurrentSystemAccount: false, systemAuthProfileId: "shared"
+            )
+        }
+        let fallback = self.makeSnapshot(
+            accountId: "a@example.com", email: "a@example.com", workspaceId: nil,
+            workspaceLabel: "", plan: "Codex Free", source: "live system auth",
+            isCurrentSystemAccount: true, systemAuthProfileId: "shared", weeklyAvailable: false
+        )
+        let result = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: seats),
+            incoming: [fallback]
+        )
+        XCTAssertEqual(result.accounts.count, 3)
+        XCTAssertEqual(result.accounts.first { $0.isCurrentSystemAccount == true }?.accountId, fallback.accountId)
+
+        let replay = AccountSnapshotMerger().merge(
+            existing: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+            incoming: [seats[0], fallback, seats[1]]
+        )
+        XCTAssertEqual(Set(replay.accounts.map(\.accountId)), Set(result.accounts.map(\.accountId)))
+    }
+
+    func testUniqueWorkspaceRetainsCurrentStatusInEitherReplayOrder() {
+        let seat = self.makeSnapshot(
+            accountId: "a@example.test::org-a", email: "a@example.test",
+            workspaceId: "org-a", workspaceLabel: "Team", source: "live system auth",
+            isCurrentSystemAccount: false, systemAuthProfileId: "profile", weeklyUsedMinutes: 71
+        )
+        let failed = self.makeSnapshot(
+            accountId: "a@example.test", email: " A@EXAMPLE.TEST ",
+            workspaceId: nil, workspaceLabel: "", plan: "Codex Free", source: "live system auth",
+            isCurrentSystemAccount: true, systemAuthProfileId: "PROFILE",
+            weeklyAvailable: false, rollingAvailable: false
+        )
+        for batch in [[failed, seat], [seat, failed]] {
+            let result = AccountSnapshotMerger().merge(
+                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                incoming: batch
+            )
+            XCTAssertEqual(result.accounts.map(\.accountId), [seat.accountId])
+            XCTAssertEqual(result.accounts.first?.isCurrentSystemAccount, true)
+            XCTAssertEqual(result.accounts.first?.weeklyWindow.usedMinutes, 71)
+        }
+    }
+
     func testSeatSwapFallbackPreservesWorkspaceBackedMetadata() {
         let merger = AccountSnapshotMerger()
         let existingWorkspaceSeat = self.makeSnapshot(
@@ -552,7 +667,7 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertNotNil(merged.accounts.first(where: { $0.accountId == newerNonCurrentPersonal.accountId }))
     }
 
-    func testSupersessionMatchesEitherIdentityWithinTheSameWorkspaceOnly() {
+    func testSupersessionRequiresSameEmailAndWorkspace() {
         func seat(_ id: String, _ email: String, _ profile: String, _ workspace: String = "org-a",
                   source: String = "live system auth") -> AccountSnapshot {
             self.makeSnapshot(
@@ -573,7 +688,7 @@ final class AccountSnapshotMergerTests: XCTestCase {
             incoming: [seat("new", "a@example.com", "p", "ORG-A")]
         )
 
-        XCTAssertEqual(Set(result.accounts.map(\.accountId)), ["new", "other", "unrelated", "cookie"])
+        XCTAssertEqual(Set(result.accounts.map(\.accountId)), ["new", "by-profile", "other", "unrelated", "cookie"])
     }
 
     func testFailedRefreshTracksProfileReassignmentWithinBatch() {
@@ -603,7 +718,7 @@ final class AccountSnapshotMergerTests: XCTestCase {
         XCTAssertEqual(result.accounts.first { $0.accountId == "seat" }?.systemAuthProfileId, "new")
     }
 
-    func testTiedFallbackPreservesDictionaryTraversal() {
+    func testTiedFallbackPreservesEveryAmbiguousSeat() {
         for timestamp in ["bad", "2026-01-01T00:00:00Z"] {
             for count in 2...16 {
                 let history = (0..<count).map { index in
@@ -622,15 +737,8 @@ final class AccountSnapshotMergerTests: XCTestCase {
                     existing: CachePayload(meta: CacheMeta(source: "test"), accounts: history),
                     incoming: [failed]
                 )
-                XCTAssertEqual(result.accounts.count, count)
-                let current = result.accounts.filter { $0.isCurrentSystemAccount == true }
-                XCTAssertEqual(current.count, 1)
-                // Independent dictionaries share their iteration order only with deterministic hashing.
-                if ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1" {
-                    var original: [String: AccountSnapshot] = [:]
-                    for seat in history { original[seat.accountId] = seat }
-                    XCTAssertEqual(current.first?.accountId, original.values.first?.accountId)
-                }
+                XCTAssertEqual(Set(result.accounts.map(\.accountId)), Set(history.map(\.accountId) + ["failed"]))
+                XCTAssertEqual(result.accounts.filter { $0.isCurrentSystemAccount == true }.map(\.accountId), ["failed"])
             }
         }
     }

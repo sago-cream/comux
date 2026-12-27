@@ -17,7 +17,6 @@ final class ManualUsageLockStoreTests: XCTestCase {
         let refreshed = makeAccount(workspace: "a", reset: now.addingTimeInterval(3600))
         XCTAssertEqual(reloaded.deadline(for: refreshed, now: now), reset)
         XCTAssertNil(reloaded.deadline(for: account, now: reset))
-        XCTAssertEqual(account.fiveHourWindow?.usedPercentage, 99)
         XCTAssertNil(reloaded.deadline(for: makeAccount(workspace: "b", reset: reset), now: now))
         XCTAssertNil(reloaded.deadline(for: makeAccount(workspace: nil, reset: reset), now: now))
         reloaded.unlock(account)

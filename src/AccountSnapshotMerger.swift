@@ -15,58 +15,30 @@ struct AccountSnapshotMerger {
 
         var activeIdentity: String?
 
-        var seatsByProfile: [String?: Set<String>]?
-        lazy var formatter = ISO8601DateFormatter()
-        for snapshot in incoming {
-            var cached = existingByIdentity[snapshot.accountId]
-            if self.isBrokenSeatFallbackSnapshot(snapshot) {
-                // Failed refreshes can reuse a workspace from an earlier update in this batch.
-                if seatsByProfile == nil {
-                    seatsByProfile = [:]
-                    for account in existingByIdentity.values where self.isWorkspaceSeat(account) {
-                        let profile = normalizedSystemAuthProfileID(account.systemAuthProfileId)
-                        seatsByProfile?[profile, default: []].insert(account.accountId)
-                    }
-                }
-                let profile = normalizedSystemAuthProfileID(snapshot.systemAuthProfileId)
-                if let seats = seatsByProfile?[profile], let first = seats.first {
-                    if seats.count == 1 {
-                        cached = existingByIdentity[first]
-                    } else {
-                        // max keeps the first equal timestamp. Preserve the original dictionary
-                        // traversal for multiple seats, including when all dates are invalid.
-                        cached = existingByIdentity.values.lazy.filter { seats.contains($0.accountId) }.max {
-                            (formatter.date(from: $0.lastSyncedAt) ?? .distantPast)
-                                < (formatter.date(from: $1.lastSyncedAt) ?? .distantPast)
-                        } ?? cached
-                    }
-                }
-            }
-
-            let mergedSnapshot = self.mergedIncomingSnapshot(snapshot, existing: cached)
-            let previous = existingByIdentity.updateValue(mergedSnapshot, forKey: mergedSnapshot.accountId)
-            if seatsByProfile != nil {
-                if let previous {
-                    let profile = normalizedSystemAuthProfileID(previous.systemAuthProfileId)
-                    seatsByProfile?[profile]?.remove(previous.accountId)
-                }
-                if self.isWorkspaceSeat(mergedSnapshot) {
-                    let profile = normalizedSystemAuthProfileID(mergedSnapshot.systemAuthProfileId)
-                    seatsByProfile?[profile, default: []].insert(mergedSnapshot.accountId)
-                }
-            }
+        for (index, snapshot) in incoming.enumerated() {
+            let mergedSnapshot = self.mergedIncomingSnapshot(
+                snapshot,
+                existingSnapshots: existingByIdentity,
+                pending: incoming[(index + 1)...]
+            )
+            existingByIdentity[mergedSnapshot.accountId] = mergedSnapshot
 
             if mergedSnapshot.isCurrentSystemAccount == true {
                 activeIdentity = mergedSnapshot.accountId
             }
         }
 
-        var mergedAccounts = self.collapsedBrokenSystemSnapshots(
-            in: self.discardingSupersededSystemSnapshots(
-                Array(existingByIdentity.values),
-                incoming: incoming
-            )
+        let retained = self.discardingSupersededSystemSnapshots(
+            Array(existingByIdentity.values),
+            incoming: incoming
         )
+        var mergedAccounts = retained.filter { account in
+            guard let seat = self.uniqueFallbackSeat(for: account, in: retained) else { return true }
+            if activeIdentity == account.accountId {
+                activeIdentity = seat.accountId
+            }
+            return false
+        }
 
         if let activeIdentity {
             mergedAccounts = mergedAccounts.map { account in
@@ -96,9 +68,11 @@ struct AccountSnapshotMerger {
 
     private func mergedIncomingSnapshot(
         _ incoming: AccountSnapshot,
-        existing: AccountSnapshot?
+        existingSnapshots: [String: AccountSnapshot],
+        pending: ArraySlice<AccountSnapshot>
     ) -> AccountSnapshot {
-        guard let existing else {
+        let fallback = self.uniqueFallbackSeat(for: incoming, in: existingSnapshots.values, pending: pending)
+        guard let existing = fallback ?? existingSnapshots[incoming.accountId] else {
             return incoming
         }
 
@@ -144,32 +118,67 @@ struct AccountSnapshotMerger {
         )
     }
 
-    private func isWorkspaceSeat(_ account: AccountSnapshot) -> Bool {
-        guard account.source == "live system auth",
-              AccountIdentity.resolvedWorkspaceID(accountId: account.accountId, workspaceId: account.workspaceId) != nil
+    private func uniqueFallbackSeat<Accounts: Collection>(
+        for incoming: AccountSnapshot,
+        in accounts: Accounts,
+        pending: ArraySlice<AccountSnapshot> = []
+    ) -> AccountSnapshot? where Accounts.Element == AccountSnapshot {
+        guard self.isBrokenSeatFallbackSnapshot(incoming),
+              let profile = normalizedSystemAuthProfileID(incoming.systemAuthProfileId)
         else {
-            return false
+            return nil
         }
-        let label = normalizedWorkspaceLabel(account.workspaceLabel, plan: account.plan)
-        return !label.isEmpty && label != "Personal"
+
+        func matches(_ account: AccountSnapshot) -> Bool {
+            account.source == "live system auth"
+                && normalizedSystemAuthProfileID(account.systemAuthProfileId) == profile
+                && self.hasSameEmail(account, incoming)
+                && self.shouldPreserveCachedSeatMetadata(existing: account, incoming: incoming)
+        }
+
+        // Cache replay may encounter another matching workspace later in the batch.
+        guard let match = accounts.first(where: matches),
+              !accounts.contains(where: { $0.accountId != match.accountId && matches($0) }),
+              !pending.contains(where: { $0.accountId != match.accountId && matches($0) })
+        else {
+            return nil
+        }
+        return match
     }
 
     private func shouldPreserveCachedSeatMetadata(
         existing: AccountSnapshot,
         incoming: AccountSnapshot
     ) -> Bool {
-        guard incoming.source == "live system auth", self.isWorkspaceSeat(existing) else {
+        guard existing.source == "live system auth",
+              incoming.source == "live system auth"
+        else {
             return false
         }
 
+        let existingWorkspace = normalizedWorkspaceLabel(
+            existing.workspaceLabel,
+            plan: existing.plan
+        )
         let incomingWorkspace = normalizedWorkspaceLabel(
             incoming.workspaceLabel,
             plan: incoming.plan
+        )
+        let existingWorkspaceID = AccountIdentity.resolvedWorkspaceID(
+            accountId: existing.accountId,
+            workspaceId: existing.workspaceId
         )
         let incomingWorkspaceID = AccountIdentity.resolvedWorkspaceID(
             accountId: incoming.accountId,
             workspaceId: incoming.workspaceId
         )
+
+        guard existingWorkspaceID != nil,
+              !existingWorkspace.isEmpty,
+              existingWorkspace != "Personal"
+        else {
+            return false
+        }
 
         return incomingWorkspaceID == nil
             || incomingWorkspace.isEmpty
@@ -203,53 +212,29 @@ struct AccountSnapshotMerger {
             && !account.weeklyWindow.available
     }
 
-    private func collapsedBrokenSystemSnapshots(
-        in accounts: [AccountSnapshot]
-    ) -> [AccountSnapshot] {
-        var workspaceProfiles: Set<String>?
-        return accounts.filter { candidate in
-            guard self.isBrokenSeatFallbackSnapshot(candidate),
-                  let profile = normalizedSystemAuthProfileID(candidate.systemAuthProfileId)
-            else {
-                return true
-            }
-            if workspaceProfiles == nil {
-                workspaceProfiles = Set(accounts.lazy.filter(self.isWorkspaceSeat).compactMap {
-                    normalizedSystemAuthProfileID($0.systemAuthProfileId)
-                })
-            }
-            return workspaceProfiles?.contains(profile) != true
-        }
-    }
-
     private func snapshotRecency(_ account: AccountSnapshot) -> Date {
         ISO8601DateFormatter().date(from: account.lastSyncedAt) ?? .distantPast
     }
 
-    private enum SeatKey: Hashable {
-        case email(String, workspace: String?)
-        case profile(String, workspace: String?)
+    private struct SeatKey: Hashable {
+        let email: String
+        let workspace: String?
     }
 
-    private func supersessionKeys(for account: AccountSnapshot, incoming: Bool) -> [SeatKey] {
-        guard account.source == "live system auth" else { return [] }
-        var slot = AccountIdentity.resolvedWorkspaceID(
-            accountId: account.accountId,
-            workspaceId: account.workspaceId
-        )?.lowercased()
-        // Rotated user IDs share a personal slot. Only a scoped incoming seat can win it.
-        if slot == nil || slot?.hasPrefix("user-") == true {
-            guard (!incoming || slot != nil), isPersonalPlan(account.plan),
-                  normalizedWorkspaceLabel(account.workspaceLabel, plan: account.plan) == "Personal"
-            else { return [] }
-            slot = nil
-        }
+    private func supersessionKey(for account: AccountSnapshot, incoming: Bool) -> SeatKey? {
+        guard account.source == "live system auth" else { return nil }
+        let email = AccountIdentity.normalizedEmail(account.email)
+        guard !email.isEmpty else { return nil }
 
-        var keys: [SeatKey] = [.email(AccountIdentity.normalizedEmail(account.email), workspace: slot)]
-        if let profile = normalizedSystemAuthProfileID(account.systemAuthProfileId) {
-            keys.append(.profile(profile, workspace: slot))
+        let slot = self.systemWorkspaceSlot(for: account)
+        if let slot, !slot.hasPrefix("user-") {
+            return SeatKey(email: email, workspace: slot)
         }
-        return keys
+        // A scoped personal seat may supersede a rotated or unscoped personal record.
+        guard (!incoming || slot != nil), isPersonalPlan(account.plan),
+              normalizedWorkspaceLabel(account.workspaceLabel, plan: account.plan) == "Personal"
+        else { return nil }
+        return SeatKey(email: email, workspace: nil)
     }
 
     private func discardingSupersededSystemSnapshots(
@@ -258,20 +243,25 @@ struct AccountSnapshotMerger {
     ) -> [AccountSnapshot] {
         var candidates: [SeatKey: [AccountSnapshot]] = [:]
         for account in incoming {
-            for key in self.supersessionKeys(for: account, incoming: true) {
+            if let key = self.supersessionKey(for: account, incoming: true) {
                 candidates[key, default: []].append(account)
             }
         }
         guard !candidates.isEmpty else { return accounts }
 
         return accounts.filter { existing in
-            !self.supersessionKeys(for: existing, incoming: false).contains { key in
-                candidates[key]?.contains { candidate in
-                    candidate.accountId != existing.accountId
-                        && self.candidateWinsSystemSnapshot(candidate, existing: existing)
-                } == true
+            guard let key = self.supersessionKey(for: existing, incoming: false),
+                  let matches = candidates[key] else { return true }
+            return !matches.contains { candidate in
+                candidate.accountId != existing.accountId
+                    && self.candidateWinsSystemSnapshot(candidate, existing: existing)
             }
         }
+    }
+
+    private func hasSameEmail(_ lhs: AccountSnapshot, _ rhs: AccountSnapshot) -> Bool {
+        let email = AccountIdentity.normalizedEmail(lhs.email)
+        return !email.isEmpty && email == AccountIdentity.normalizedEmail(rhs.email)
     }
 
     private func candidateWinsSystemSnapshot(
@@ -288,6 +278,10 @@ struct AccountSnapshotMerger {
         }
 
         return self.snapshotRecency(candidate) > self.snapshotRecency(existing)
+    }
+
+    private func systemWorkspaceSlot(for account: AccountSnapshot) -> String? {
+        AccountIdentity.key(for: account).workspaceSlot
     }
 
     private func snapshot(
