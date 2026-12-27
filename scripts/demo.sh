@@ -11,6 +11,7 @@ swiftc \
   src/Model.swift \
   src/AccountIdentity.swift \
   src/AccountSnapshotMerger.swift \
+  src/BoundedConcurrency.swift \
   src/UsagePayloadParser.swift \
   src/CodexAppServerRateLimits.swift \
   src/CodexAuthenticatedSession.swift \

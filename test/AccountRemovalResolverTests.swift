@@ -91,6 +91,47 @@ final class AccountRemovalResolverTests: XCTestCase {
         XCTAssertTrue(result.config.accounts.isEmpty)
     }
 
+    func testRemovalClearsDuplicateConfigsOnlyForTheDeletedWorkspace() {
+        let removed = self.makeSnapshot(
+            accountId: "a@example.test::org-a", email: "a@example.test",
+            workspaceId: "org-a", workspaceLabel: "Team", source: "native cookie sync"
+        )
+        let config = PulseConfig(pollIntervalSeconds: 300, accounts: [
+            self.makeConfig(id: "one", email: removed.email, workspaceLabel: "Team", accountHeader: "org-a"),
+            self.makeConfig(id: "two", email: " A@example.test ", workspaceLabel: "Old", accountHeader: "ORG-A"),
+            self.makeConfig(id: "other", email: removed.email, workspaceLabel: "Team", accountHeader: "org-b"),
+            self.makeConfig(id: "peer", email: "b@example.test", workspaceLabel: "Team", accountHeader: "org-a"),
+        ])
+        let result = AccountRemovalResolver.remove(
+            removed, from: CachePayload(meta: CacheMeta(source: "test"), accounts: [removed]), config: config
+        )
+        XCTAssertEqual(result.config.accounts.map(\.id), ["other", "peer"])
+    }
+
+    func testLateReplyIsRejectedByOriginalOrReturnedWorkspaceUntilNextRefresh() {
+        func seat(_ id: String) -> AccountSnapshot {
+            self.makeSnapshot(
+                accountId: "a@example.test::" + id, email: "a@example.test",
+                workspaceId: id, workspaceLabel: "Team", source: "native cookie sync"
+            )
+        }
+        func config(_ id: String) -> AccountConfig {
+            self.makeConfig(id: id, email: "a@example.test", workspaceLabel: "Team", accountHeader: id)
+        }
+
+        var suppressions = AccountRemovalSuppressions()
+        suppressions.beginRefresh()
+        suppressions.suppressRemoval(of: seat("org-a"))
+        suppressions.clearSystemAuthSuppressions()
+        XCTAssertTrue(suppressions.shouldDiscardReply(seat("org-a"), requestedBy: config("org-a")))
+        XCTAssertTrue(suppressions.shouldDiscardReply(seat("org-b"), requestedBy: config("org-a")))
+        XCTAssertTrue(suppressions.shouldDiscardReply(seat("org-a"), requestedBy: config("org-b")))
+        XCTAssertFalse(suppressions.shouldDiscardReply(seat("org-b"), requestedBy: config("org-b")))
+
+        suppressions.beginRefresh()
+        XCTAssertFalse(suppressions.shouldDiscardReply(seat("org-a"), requestedBy: config("org-a")))
+    }
+
     func testSystemAccountRemovalSuppressesRefreshUntilSystemAuthLoss() {
         let account = self.makeSnapshot(
             accountId: "person@example.com::workspace-a",

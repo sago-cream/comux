@@ -138,6 +138,8 @@ final class FormatTests: XCTestCase {
             resetCreditsExpiryText(for: resetCredits, now: now),
             "Next reset expires in 2d 3h"
         )
+        let single = CodexResetCredits(availableCount: 1, nextExpiresAt: nil, updatedAt: now.ISO8601Format())
+        XCTAssertEqual(resetCreditsCountText(for: single), "1 reset available")
         XCTAssertEqual(resetCreditsCountText(for: nil), "Resets unavailable")
         XCTAssertEqual(
             resetCreditsCountText(
@@ -262,68 +264,45 @@ final class FormatTests: XCTestCase {
         }
     }
 
-    func testMenuBarUsageTextAutomaticallyUsesFiveHourWindowWhenPresent() {
-        let topAccount = AccountSnapshot(
-            accountId: "top",
-            label: "Top",
-            email: "top@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: true,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
+    private func menuAccount(
+        _ id: String, current: Bool?, weekly: Int, rolling: Int,
+        syncedAt: String = "2026-06-12T00:00:00Z",
+        rollingReset: String = "2099-06-12T05:00:00Z"
+    ) -> AccountSnapshot {
+        AccountSnapshot(
+            accountId: id, label: id, email: "\(id)@example.com",
+            workspaceId: nil, workspaceLabel: "Personal", plan: "Codex Pro",
+            source: "test", systemAuthProfileId: nil,
+            isCurrentSystemAccount: current, lastSyncedAt: syncedAt,
             weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 70,
-                limitMinutes: 100,
-                usedPercentage: 70,
+                available: true, label: "Weekly window",
+                usedMinutes: weekly, limitMinutes: 100, usedPercentage: Double(weekly),
                 resetsAt: "2099-06-19T00:00:00Z"
             ),
             rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 35,
-                limitMinutes: 100,
-                usedPercentage: 35,
-                resetsAt: "2099-06-12T05:00:00Z"
+                available: true, label: "Rolling 5-hour window",
+                usedMinutes: rolling, limitMinutes: 100, usedPercentage: Double(rolling),
+                resetsAt: rollingReset
             )
         )
-        let lowerRankedAccount = AccountSnapshot(
-            accountId: "lower",
-            label: "Lower",
-            email: "lower@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 80,
-                limitMinutes: 100,
-                usedPercentage: 80,
-                resetsAt: "2099-06-18T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
+    }
 
-        let accounts = [lowerRankedAccount, topAccount]
+    func testMenuBarUsesCurrentAccountAndDefaultsToFiveHours() {
+        let accounts = [
+            menuAccount("lower", current: false, weekly: 80, rolling: 10),
+            menuAccount("top", current: true, weekly: 70, rolling: 35),
+        ]
         XCTAssertEqual(menuBarUsageText(from: accounts), "65% (-35%)")
         XCTAssertEqual(menuBarUsageText(from: accounts, period: .weekly), "30% (-70%)")
         XCTAssertEqual(menuBarUsageText(from: accounts, period: .fiveHours), "65% (-35%)")
+    }
+
+    func testMenuBarUsageTextPrefersCurrentSystemPrimaryWindow() {
+        let stale = menuAccount("stale", current: false, weekly: 10, rolling: 100,
+                                rollingReset: "2026-06-12T05:00:00Z")
+        let current = menuAccount("current", current: true, weekly: 40, rolling: 72,
+                                  syncedAt: "2026-06-13T00:00:00Z")
+        XCTAssertEqual(menuBarUsageText(from: [stale, current]), "28% (-72%)")
     }
 
     func testMenuBarUsageTextFallsBackToWeeklyWhenFiveHourWindowIsMissing() {
@@ -356,125 +335,93 @@ final class FormatTests: XCTestCase {
         XCTAssertFalse(shouldShowShortHorizonLock(for: account))
     }
 
-    func testMenuBarUsageTextPrefersCurrentSystemPrimaryWindow() {
-        let staleTopRankedAccount = AccountSnapshot(
-            accountId: "stale",
-            label: "Stale",
-            email: "stale@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 100,
-                limitMinutes: 100,
-                usedPercentage: 100,
-                resetsAt: "2026-06-12T05:00:00Z"
-            )
-        )
-        let currentAccount = AccountSnapshot(
-            accountId: "current",
-            label: "Current",
-            email: "current@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: true,
-            lastSyncedAt: "2026-06-13T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 40,
-                limitMinutes: 100,
-                usedPercentage: 40,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 72,
-                limitMinutes: 100,
-                usedPercentage: 72,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
-
-        XCTAssertEqual(menuBarUsageText(from: [staleTopRankedAccount, currentAccount]), "28% (-72%)")
-    }
-
     func testMenuBarUsageTextHidesWhenNoAccountIsCurrent() {
-        let loggedOutAccount = AccountSnapshot(
-            accountId: "logged-out",
-            label: "Logged Out",
-            email: "logged-out@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: false,
-            lastSyncedAt: "2026-06-13T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 40,
-                limitMinutes: 100,
-                usedPercentage: 40,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 25,
-                limitMinutes: 100,
-                usedPercentage: 25,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
-        let historicalAccount = AccountSnapshot(
-            accountId: "historical",
-            label: "Historical",
-            email: "historical@example.com",
-            workspaceId: nil,
-            workspaceLabel: "Personal",
-            plan: "Codex Pro",
-            source: "test",
-            systemAuthProfileId: nil,
-            isCurrentSystemAccount: nil,
-            lastSyncedAt: "2026-06-12T00:00:00Z",
-            weeklyWindow: UsageWindow(
-                available: true,
-                label: "Weekly window",
-                usedMinutes: 10,
-                limitMinutes: 100,
-                usedPercentage: 10,
-                resetsAt: "2099-06-19T00:00:00Z"
-            ),
-            rollingWindow: UsageWindow(
-                available: true,
-                label: "Rolling 5-hour window",
-                usedMinutes: 5,
-                limitMinutes: 100,
-                usedPercentage: 5,
-                resetsAt: "2099-06-12T05:00:00Z"
-            )
-        )
+        let loggedOutAccount = menuAccount("logged-out", current: false, weekly: 40, rolling: 25,
+                                           syncedAt: "2026-06-13T00:00:00Z")
+        let historicalAccount = menuAccount("historical", current: nil, weekly: 10, rolling: 5)
 
         XCTAssertNil(menuBarUsageText(from: [loggedOutAccount, historicalAccount]))
+    }
+}
+
+final class HeadroomFormatTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 0)
+
+    private func account(
+        _ id: String, used: Double, reset: String = "", plan: String = "team", available: Bool = true
+    ) -> AccountSnapshot {
+        let window = UsageWindow(
+            id: "weekly", scope: .longHorizon, durationSeconds: 100, available: available,
+            label: "Weekly", usedMinutes: 0, limitMinutes: 100, usedPercentage: used, resetsAt: reset
+        )
+        return AccountSnapshot(
+            accountId: id, label: id, email: "\(id)@example.invalid", workspaceId: nil,
+            workspaceLabel: "Dev", plan: plan, source: "test", systemAuthProfileId: nil,
+            isCurrentSystemAccount: false, lastSyncedAt: "", usageWindows: [window], resetCredits: nil
+        )
+    }
+
+    func testResetBetweenComparatorReadsUsesUpdatedTime() {
+        let rows = [
+            account("soon", used: 100, reset: "1970-01-01T00:00:01Z"),
+            account("later", used: 50, reset: "1970-01-01T00:00:50Z"),
+        ]
+        var reads = 0
+        func tick() -> Date {
+            reads += 1
+            return now.addingTimeInterval(reads == 1 ? 0 : 1)
+        }
+        let sorted = sortedAccountsByHeadroom(rows, clock: tick) { $0.label }
+        XCTAssertEqual(sorted.map(\.label), ["soon", "later"])
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testHeadroomUsesOneResetBoundaryAndPrioritizesFullPaidAndNonemptyRows() {
+        let rows = [
+            account("empty", used: .greatestFiniteMagnitude),
+            account("behind", used: 99, reset: "1970-01-01T00:01:40Z"),
+            account("personal", used: 100, reset: "1969-12-31T23:59:59Z", plan: "Plus"),
+            account("paid", used: 0, reset: "1970-01-01T00:01:40Z"),
+            account("reset", used: 100, reset: "1970-01-01T00:00:00Z"),
+        ]
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
+            XCTFail("No name tie-break needed")
+            return ""
+        }
+        XCTAssertEqual(sorted.map(\.label), ["reset", "paid", "personal", "behind", "empty"])
+    }
+
+    func testHeadroomBreaksDeltaTiesByRemainingThenValidEarlierReset() {
+        let rows = [
+            account("invalid", used: 60, reset: "bad"),
+            account("later", used: 60, reset: "1970-01-01T00:00:30Z", available: false),
+            account("earlier", used: 60, reset: "1970-01-01T00:00:10Z", available: false),
+            account("higher", used: 40, reset: "1970-01-01T00:00:20Z"),
+            account("ahead", used: 50),
+        ]
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { $0.label }
+        XCTAssertEqual(sorted.map(\.label), ["ahead", "higher", "earlier", "later", "invalid"])
+    }
+
+    func testHeadroomKeepsStableNameTiesAndResolvesEachNameOnce() {
+        let rows = (0..<2000).map { account(String($0), used: 30) }
+        var calls = 0
+        let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { row in
+            calls += 1
+            return row.label == "1999" ? "Alpha" : (row.label == "0" ? "beta" : "Beta")
+        }
+        XCTAssertEqual(calls, rows.count)
+        XCTAssertEqual(sorted.map(\.label), ["1999"] + rows.dropLast().map(\.label))
+    }
+
+    func testHeadroomHandlesEmptyAndSingleRows() {
+        let row = account("only", used: 0)
+        for rows in [[], [row]] {
+            let sorted = sortedAccountsByHeadroom(rows, clock: { now }) { _ in
+                XCTFail("No comparison needed")
+                return ""
+            }
+            XCTAssertEqual(sorted.map(\.label), rows.map(\.label))
+        }
     }
 }

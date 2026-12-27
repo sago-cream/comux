@@ -39,10 +39,6 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
         self.resetsAt = resetsAt
     }
 
-    var remainingMinutes: Int {
-        max(limitMinutes - usedMinutes, 0)
-    }
-
     func withMetadata(
         id: String,
         scope: UsageWindowScope,
@@ -72,6 +68,17 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
             usedPercentage: 0,
             resetsAt: ""
         )
+    }
+
+    var isFiveHourWindow: Bool {
+        if let durationSeconds, durationSeconds > 0 {
+            return durationSeconds == 5 * 60 * 60
+        }
+
+        return label.range(
+            of: #"(?<![.,])\b5(?:-?hours?|h)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     private static func legacyID(for label: String) -> String {
@@ -150,12 +157,7 @@ struct AccountSnapshot: Codable, Identifiable, Sendable {
     }
 
     var fiveHourWindow: UsageWindow? {
-        let fiveHours = 5 * 60 * 60
-        let windows = self.usageWindows.filter { window in
-            window.durationSeconds == fiveHours
-                || window.label.localizedCaseInsensitiveContains("5-hour")
-                || window.label.localizedCaseInsensitiveContains("5h")
-        }
+        let windows = self.usageWindows.filter(\.isFiveHourWindow)
         return windows.first(where: \.available) ?? windows.first
     }
 

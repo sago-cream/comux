@@ -1,0 +1,27 @@
+name: Pull request tests
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run Swift tests
+        run: swift test --disable-automatic-resolution -j 1 --no-parallel -Xswiftc -j1
+      - name: Test release controls with fake assets
+        run: python3 scripts/test-release-control.py
+      - name: Test notarization state with fake assets
+        run: python3 scripts/test-desktop-notary.py

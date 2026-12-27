@@ -474,7 +474,7 @@ struct SlimDashboardPanelView: View {
                     displayName: row.displayName,
                     canRemove: row.canRemove,
                     onEditDisplayName: {
-                        self.promptForDisplayName(row.account)
+                        self.onEditDisplayNameRequested(row.account)
                     },
                     onRemove: {
                         self.promptForRemoval(row.account)
@@ -485,10 +485,6 @@ struct SlimDashboardPanelView: View {
         }
         .padding(.top, cardBlockEdgePadding)
         .padding(.horizontal, cardBlockHorizontalPadding)
-    }
-
-    private var launchAtLoginTitle: String {
-        "Open at Login"
     }
 
     private var addAccountTitle: String {
@@ -513,7 +509,7 @@ struct SlimDashboardPanelView: View {
             }
 
             self.controlRow(
-                self.launchAtLoginTitle,
+                "Open at Login",
                 showsCheckmark: launchAtLoginStore.opensAtLogin
             ) {
                 launchAtLoginStore.setEnabled(!launchAtLoginStore.opensAtLogin)
@@ -564,10 +560,6 @@ struct SlimDashboardPanelView: View {
         .buttonStyle(ControlRowButtonStyle())
         .disabled(!isEnabled)
         .focusable(false)
-    }
-
-    private func promptForDisplayName(_ account: AccountSnapshot) {
-        self.onEditDisplayNameRequested(account)
     }
 
     private func promptForRemoval(_ account: AccountSnapshot) {
@@ -759,13 +751,8 @@ struct PulseMenuView: View {
     }
 
     private var estimatedPanelHeight: CGFloat {
-        let accounts = self.coordinator.cache.accounts
-        let accountCount = max(accounts.count, 1)
-        let cardsHeight = accounts.isEmpty
-            ? AccountCardView.fixedHeight
-            : accounts.reduce(0) { partialHeight, account in
-                partialHeight + AccountCardView.height(for: account)
-            }
+        let accountCount = max(self.coordinator.cache.accounts.count, 1)
+        let cardsHeight = CGFloat(accountCount) * AccountCardView.fixedHeight
         let cardGapsHeight = CGFloat(max(accountCount - 1, 0)) * cardStackSpacing
         let controlSectionHeight = controlHeight * 5 + controlDividerSpacing * 4 + controlSectionBottomPadding + 1
         let contentHeight =

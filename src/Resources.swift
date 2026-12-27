@@ -47,11 +47,6 @@ enum AppResources {
 
         let resourceName = ext.map { "\(name).\($0)" } ?? name
 
-        if let image = Bundle.main.image(forResource: resourceName)
-        {
-            return image
-        }
-
-        return nil
+        return Bundle.main.image(forResource: resourceName)
     }
 }
