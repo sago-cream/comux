@@ -42,6 +42,8 @@ class ReleaseControlTests(unittest.TestCase):
             (Path(args[-1]) / "app.zip").write_bytes(b"tested signed bytes")
             return ""
         if args[:3] == ("gh", "release", "edit"):
+            self.assertIn("--title", args)
+            self.assertEqual(args[args.index("--title") + 1], "v1.2.3")
             return ""
         self.fail(str(args))
 
