@@ -13,12 +13,6 @@ struct DisplayNamePayload: Codable {
         case updatedAt
         case displayNames = "nicknames"
     }
-
-    static let empty = DisplayNamePayload(
-        schemaVersion: 1,
-        updatedAt: ISO8601DateFormatter().string(from: .distantPast),
-        displayNames: [:]
-    )
 }
 
 struct StorageLogEntry: Codable {
@@ -95,19 +89,6 @@ final class DurableStoreCoordinator: @unchecked Sendable {
                 )
             } catch {
                 return fallback()
-            }
-        }
-    }
-
-    func saveConfig(
-        _ config: PulseConfig,
-        event: String
-    ) throws {
-        try self.queue.sync {
-            try self.prepareDatabaseIfNeededLocked()
-            try self.inTransactionLocked(event: event, touchedPaths: ["meta", "account_configs"]) {
-                try self.replaceMetaValueLocked(String(config.pollIntervalSeconds), for: "config.poll_interval_seconds")
-                try self.replaceAccountConfigsLocked(config.accounts)
             }
         }
     }

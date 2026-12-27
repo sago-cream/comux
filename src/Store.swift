@@ -35,19 +35,6 @@ final class CacheStore {
         )
     }
 
-    func removeAccount(withID accountID: String) throws -> CachePayload {
-        let existing = self.load()
-        let filteredAccounts = existing.accounts.filter { $0.accountId != accountID }
-        let payload = CachePayload(
-            meta: CacheMeta(
-                source: existing.meta.source
-            ),
-            accounts: filteredAccounts
-        )
-        try self.save(payload)
-        return payload
-    }
-
     private func emptyPayload() -> CachePayload {
         CachePayload(
             meta: CacheMeta(
@@ -125,22 +112,7 @@ final class CacheStore {
 
         let currentDate = ISO8601DateFormatter().date(from: current.lastSyncedAt) ?? .distantPast
         let candidateDate = ISO8601DateFormatter().date(from: candidate.lastSyncedAt) ?? .distantPast
-        let newest = candidateDate >= currentDate ? candidate : current
-
-        return AccountSnapshot(
-            accountId: newest.accountId,
-            label: newest.label,
-            email: newest.email,
-            workspaceId: newest.workspaceId,
-            workspaceLabel: newest.workspaceLabel,
-            plan: newest.plan,
-            source: newest.source,
-            systemAuthProfileId: newest.systemAuthProfileId,
-            isCurrentSystemAccount: newest.isCurrentSystemAccount,
-            lastSyncedAt: newest.lastSyncedAt,
-            usageWindows: newest.usageWindows,
-            resetCredits: newest.resetCredits
-        )
+        return candidateDate >= currentDate ? candidate : current
     }
 }
 
@@ -150,24 +122,6 @@ final class AccountConfigStore {
     func load() -> PulseConfig {
         self.durableStore.loadConfig(
             fallback: .default
-        )
-    }
-
-    func save(_ config: PulseConfig) throws {
-        try self.durableStore.saveConfig(
-            config,
-            event: "config.save"
-        )
-    }
-
-    func removeAccount(withID accountID: String) throws {
-        let existing = self.load()
-        let filteredAccounts = existing.accounts.filter { $0.id != accountID }
-        try self.save(
-            PulseConfig(
-                pollIntervalSeconds: existing.pollIntervalSeconds,
-                accounts: filteredAccounts
-            )
         )
     }
 }
@@ -193,7 +147,7 @@ final class DisplayNameStore: ObservableObject {
         AccountIdentity.normalizedEmail(account.email)
     }
 
-    private func resolvedDisplayName(for account: AccountSnapshot) -> String {
+    func editableDisplayName(for account: AccountSnapshot) -> String {
         let email = self.normalizedEmail(for: account)
         guard !email.isEmpty else {
             return ""
@@ -203,12 +157,8 @@ final class DisplayNameStore: ObservableObject {
     }
 
     func displayName(for account: AccountSnapshot) -> String {
-        let displayName = self.resolvedDisplayName(for: account)
+        let displayName = self.editableDisplayName(for: account)
         return displayName.isEmpty ? account.label : displayName
-    }
-
-    func editableDisplayName(for account: AccountSnapshot) -> String {
-        self.resolvedDisplayName(for: account)
     }
 
     func saveDisplayNames(_ values: [String: String], for accounts: [AccountSnapshot]) {

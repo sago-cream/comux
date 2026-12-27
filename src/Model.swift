@@ -39,10 +39,6 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
         self.resetsAt = resetsAt
     }
 
-    var remainingMinutes: Int {
-        max(limitMinutes - usedMinutes, 0)
-    }
-
     func withMetadata(
         id: String,
         scope: UsageWindowScope,
