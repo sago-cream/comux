@@ -15,10 +15,11 @@ struct AccountSnapshotMerger {
 
         var activeIdentity: String?
 
-        for snapshot in incoming {
+        for (index, snapshot) in incoming.enumerated() {
             let mergedSnapshot = self.mergedIncomingSnapshot(
                 snapshot,
-                existingSnapshots: Array(existingByIdentity.values)
+                existingSnapshots: Array(existingByIdentity.values),
+                pending: incoming[(index + 1)...]
             )
             existingByIdentity[mergedSnapshot.accountId] = mergedSnapshot
 
@@ -27,12 +28,17 @@ struct AccountSnapshotMerger {
             }
         }
 
-        var mergedAccounts = self.collapsedBrokenSystemSnapshots(
-            in: self.discardingSupersededSystemSnapshots(
-                Array(existingByIdentity.values),
-                incoming: incoming
-            )
+        let retained = self.discardingSupersededSystemSnapshots(
+            Array(existingByIdentity.values),
+            incoming: incoming
         )
+        var mergedAccounts = retained.filter { account in
+            guard let seat = self.uniqueFallbackSeat(for: account, in: retained) else { return true }
+            if activeIdentity == account.accountId {
+                activeIdentity = seat.accountId
+            }
+            return false
+        }
 
         if let activeIdentity {
             mergedAccounts = mergedAccounts.map { account in
@@ -62,12 +68,11 @@ struct AccountSnapshotMerger {
 
     private func mergedIncomingSnapshot(
         _ incoming: AccountSnapshot,
-        existingSnapshots: [AccountSnapshot]
+        existingSnapshots: [AccountSnapshot],
+        pending: ArraySlice<AccountSnapshot>
     ) -> AccountSnapshot {
-        guard let existing = self.cachedSeatSnapshot(
-            for: incoming,
-            in: existingSnapshots
-        ) else {
+        let fallback = self.uniqueFallbackSeat(for: incoming, in: existingSnapshots, pending: pending)
+        guard let existing = fallback ?? existingSnapshots.first(where: { $0.accountId == incoming.accountId }) else {
             return incoming
         }
 
@@ -113,32 +118,32 @@ struct AccountSnapshotMerger {
         )
     }
 
-    private func cachedSeatSnapshot(
+    private func uniqueFallbackSeat(
         for incoming: AccountSnapshot,
-        in existingSnapshots: [AccountSnapshot]
+        in accounts: [AccountSnapshot],
+        pending: ArraySlice<AccountSnapshot> = []
     ) -> AccountSnapshot? {
-        guard incoming.source == "live system auth" else {
-            return existingSnapshots.first(where: { $0.accountId == incoming.accountId })
+        guard self.isBrokenSeatFallbackSnapshot(incoming),
+              let profile = normalizedSystemAuthProfileID(incoming.systemAuthProfileId)
+        else {
+            return nil
         }
 
-        let exactMatch = existingSnapshots.first(where: { $0.accountId == incoming.accountId })
-        let incomingProfileID = normalizedSystemAuthProfileID(incoming.systemAuthProfileId)
-        let sameProfileSnapshots = existingSnapshots.filter {
-            $0.source == "live system auth"
-                && normalizedSystemAuthProfileID($0.systemAuthProfileId) == incomingProfileID
+        func matches(_ account: AccountSnapshot) -> Bool {
+            account.source == "live system auth"
+                && normalizedSystemAuthProfileID(account.systemAuthProfileId) == profile
+                && self.hasSameEmail(account, incoming)
+                && self.shouldPreserveCachedSeatMetadata(existing: account, incoming: incoming)
         }
 
-        if !self.isBrokenSeatFallbackSnapshot(incoming) {
-            return exactMatch
+        // Cache replay may encounter another matching workspace later in the batch.
+        guard let match = accounts.first(where: matches),
+              !accounts.contains(where: { $0.accountId != match.accountId && matches($0) }),
+              !pending.contains(where: { $0.accountId != match.accountId && matches($0) })
+        else {
+            return nil
         }
-
-        let workspaceBackedCandidate = sameProfileSnapshots
-            .filter { self.shouldPreserveCachedSeatMetadata(existing: $0, incoming: incoming) }
-            .max { left, right in
-                self.snapshotRecency(left) < self.snapshotRecency(right)
-            }
-
-        return workspaceBackedCandidate ?? exactMatch
+        return match
     }
 
     private func shouldPreserveCachedSeatMetadata(
@@ -207,32 +212,6 @@ struct AccountSnapshotMerger {
             && !account.weeklyWindow.available
     }
 
-    private func collapsedBrokenSystemSnapshots(
-        in accounts: [AccountSnapshot]
-    ) -> [AccountSnapshot] {
-        accounts.filter { candidate in
-            guard self.isBrokenSeatFallbackSnapshot(candidate),
-                  let candidateProfileID = normalizedSystemAuthProfileID(candidate.systemAuthProfileId)
-            else {
-                return true
-            }
-
-            return !accounts.contains { peer in
-                guard peer.accountId != candidate.accountId,
-                      peer.source == "live system auth",
-                      normalizedSystemAuthProfileID(peer.systemAuthProfileId) == candidateProfileID
-                else {
-                    return false
-                }
-
-                return self.shouldPreserveCachedSeatMetadata(
-                    existing: peer,
-                    incoming: candidate
-                )
-            }
-        }
-    }
-
     private func snapshotRecency(_ account: AccountSnapshot) -> Date {
         ISO8601DateFormatter().date(from: account.lastSyncedAt) ?? .distantPast
     }
@@ -247,7 +226,7 @@ struct AccountSnapshotMerger {
 
         let incomingForSameSeat = incoming.filter {
             $0.source == "live system auth"
-                && self.couldBeSameSystemSeat($0, existing: existing)
+                && self.hasSameEmail($0, existing)
         }
 
         guard !incomingForSameSeat.isEmpty else {
@@ -308,20 +287,9 @@ struct AccountSnapshotMerger {
             && isPersonalPlan(candidate.plan)
     }
 
-    private func couldBeSameSystemSeat(
-        _ candidate: AccountSnapshot,
-        existing: AccountSnapshot
-    ) -> Bool {
-        let candidateProfileID = normalizedSystemAuthProfileID(candidate.systemAuthProfileId)
-        let existingProfileID = normalizedSystemAuthProfileID(existing.systemAuthProfileId)
-
-        if let candidateProfileID,
-           let existingProfileID,
-           candidateProfileID == existingProfileID {
-            return true
-        }
-
-        return AccountIdentity.normalizedEmail(candidate.email) == AccountIdentity.normalizedEmail(existing.email)
+    private func hasSameEmail(_ lhs: AccountSnapshot, _ rhs: AccountSnapshot) -> Bool {
+        let email = AccountIdentity.normalizedEmail(lhs.email)
+        return !email.isEmpty && email == AccountIdentity.normalizedEmail(rhs.email)
     }
 
     private func candidateWinsSystemSnapshot(
