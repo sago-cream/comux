@@ -203,13 +203,13 @@ private struct AccountCardMenuTrigger: NSViewRepresentable {
     let onHoverChanged: (Bool) -> Void
     let manualLockDeadline: Date?
     let manualLockReset: Date?
-    let onToggleManualLock: () -> Void
+    let onManualLock: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onEditDisplayName: onEditDisplayName,
             onRemove: onRemove,
-            onToggleManualLock: onToggleManualLock
+            onManualLock: onManualLock
         )
     }
 
@@ -231,30 +231,31 @@ private struct AccountCardMenuTrigger: NSViewRepresentable {
         nsView.canRemove = canRemove
         nsView.manualLockDeadline = manualLockDeadline
         nsView.manualLockReset = manualLockReset
-        context.coordinator.onToggleManualLock = onToggleManualLock
+        context.coordinator.onManualLock = onManualLock
     }
 
     final class Coordinator: NSObject {
         var onEditDisplayName: () -> Void
         var onRemove: () -> Void
-        var onToggleManualLock: () -> Void
+        var onManualLock: (Bool) -> Void
 
         init(
             onEditDisplayName: @escaping () -> Void,
             onRemove: @escaping () -> Void,
-            onToggleManualLock: @escaping () -> Void
+            onManualLock: @escaping (Bool) -> Void
         ) {
             self.onEditDisplayName = onEditDisplayName
             self.onRemove = onRemove
-            self.onToggleManualLock = onToggleManualLock
+            self.onManualLock = onManualLock
         }
 
         @objc func handleEditDisplayName() {
             self.onEditDisplayName()
         }
 
-        @objc func handleToggleManualLock() {
-            self.onToggleManualLock()
+        @objc func handleManualLock(_ sender: NSMenuItem) {
+            guard let unlock = sender.representedObject as? Bool else { return }
+            self.onManualLock(unlock)
         }
 
         @objc func handleRemove() {
@@ -309,9 +310,10 @@ private struct AccountCardMenuTrigger: NSViewRepresentable {
             let isManuallyLocked = manualLockDeadline.map { $0 > now } ?? false
             let lockItem = NSMenuItem(
                 title: isManuallyLocked ? "Unlock" : "Lock until 5h reset",
-                action: #selector(Coordinator.handleToggleManualLock),
+                action: #selector(Coordinator.handleManualLock(_:)),
                 keyEquivalent: ""
             )
+            lockItem.representedObject = isManuallyLocked
             lockItem.target = coordinator
             lockItem.isEnabled = isManuallyLocked || (manualLockReset.map { $0 > now } ?? false)
             menu.addItem(lockItem)
@@ -374,7 +376,7 @@ struct AccountCardView: View {
     }
 
     private var lockCountdown: String? {
-        if let deadline = manualLockDeadline { return deadline.ISO8601Format() }
+        if let deadline = manualLockDeadline { return deadline.ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
         return shouldShowShortHorizonLock(for: account) ? account.fiveHourWindow?.resetsAt : nil
     }
 
@@ -487,8 +489,8 @@ struct AccountCardView: View {
             },
             manualLockDeadline: manualLockDeadline,
             manualLockReset: manualLockStore.availableReset(for: account, now: now),
-            onToggleManualLock: {
-                if manualLockStore.deadline(for: account) != nil {
+            onManualLock: { unlock in
+                if unlock {
                     manualLockStore.unlock(account)
                 } else {
                     manualLockStore.lock(account)

@@ -19,6 +19,13 @@ final class FormatTests: XCTestCase {
         }
     }
 
+    func testCountdownDoesNotExpireDuringFinalFractionalSecond() throws {
+        let timestamp = "2026-07-01T00:00:00.800Z"
+        let reset = try XCTUnwrap(parseISO8601Date(timestamp))
+        XCTAssertEqual(formatCountdown(timestamp, now: reset.addingTimeInterval(-0.25)), "0m")
+        XCTAssertEqual(formatCountdown(timestamp, now: reset), "just reset")
+    }
+
     func testInvalidISO8601DatesKeepUnavailableCountdownFallback() {
         for value in ["", "invalid", "2026-11-04"] {
             XCTAssertNil(parseISO8601Date(value), value)

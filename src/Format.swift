@@ -13,13 +13,13 @@ func formatCountdown(_ value: String, now: Date = Date()) -> String {
         return "n/a"
     }
 
-    let diff = Int(date.timeIntervalSince(now))
+    let diff = date.timeIntervalSince(now)
 
     if diff <= 0 {
         return "just reset"
     }
 
-    let minutes = diff / 60
+    let minutes = Int(diff) / 60
     let days = minutes / (24 * 60)
     let hours = (minutes % (24 * 60)) / 60
     let remainingMinutes = minutes % 60
