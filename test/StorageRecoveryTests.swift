@@ -1,0 +1,90 @@
+import Foundation
+import SQLite3
+import XCTest
+@testable import Comux
+
+final class StorageRecoveryTests: XCTestCase {
+    private func isolated(_ body: (ComuxPaths, UserDefaults) throws -> Void) throws {
+        let id = UUID().uuidString
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let paths = ComuxPaths(home: home)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: home)
+        }
+        try FileManager.default.createDirectory(at: paths.root, withIntermediateDirectories: true)
+        try body(paths, defaults)
+    }
+
+    func testMalformedSecondAccountDoesNotSealIncompleteMigration() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            let config = PulseConfig(pollIntervalSeconds: 120, accounts: ["a", "b"].map { id in
+                AccountConfig(id: id, label: id, email: id + "@example.test", workspaceLabel: id,
+                              plan: "team", color: "blue", chatGPTCookie: "fixture", source: nil,
+                              sessionEndpoint: nil, usageEndpoint: nil, accountHeader: id)
+            })
+            let valid = try JSONEncoder().encode(config)
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: valid) as? [String: Any])
+            var rows = try XCTUnwrap(json["accounts"] as? [[String: Any]])
+            rows[1].removeValue(forKey: "color")
+            json["accounts"] = rows
+            let malformed = try JSONSerialization.data(withJSONObject: json)
+            try malformed.write(to: paths.config)
+            let names = DisplayNamePayload(schemaVersion: 1, updatedAt: "", displayNames: ["a@example.test": "One"])
+            try JSONEncoder().encode(names).write(to: paths.legacyDisplayNames)
+            XCTAssertThrowsError(try store.loadConfig(fallback: .default))
+            XCTAssertEqual(try Data(contentsOf: paths.config), malformed)
+            try valid.write(to: paths.config)
+            XCTAssertEqual(try store.loadConfig(fallback: .default).accounts.map(\.id), ["a", "b"])
+            XCTAssertEqual(try store.loadDisplayNames()["a@example.test"], "One")
+            try malformed.write(to: paths.config)
+            let reopened = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertEqual(try reopened.loadConfig(fallback: .default).accounts.count, 2)
+        }
+    }
+
+    func testReadFailureCannotMasqueradeAsAnEmptyConfiguration() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertTrue(try store.loadConfig(fallback: .default).accounts.isEmpty)
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(paths.database.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            // A view that prepares successfully but fails while stepping the first row.
+            let sql = """
+                ALTER TABLE account_configs RENAME TO original_configs;
+                CREATE VIEW account_configs AS SELECT abs(-9223372036854775808) AS id,
+                    '' AS label, '' AS email, '' AS workspace_label, '' AS plan, '' AS color,
+                    '' AS chatgpt_cookie, '' AS source, '' AS session_endpoint,
+                    '' AS usage_endpoint, '' AS account_header;
+                """
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try store.loadConfig(fallback: .default))
+            XCTAssertEqual(sqlite3_exec(db, "DROP VIEW account_configs", nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try store.loadConfig(fallback: .default))
+        }
+    }
+
+    func testMigrationMarkerReadErrorDoesNotStartBootstrap() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            _ = try store.loadConfig(fallback: .default)
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(paths.database.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            let sql = """
+                ALTER TABLE meta RENAME TO original_meta;
+                CREATE VIEW meta AS SELECT key,
+                    CASE WHEN key = 'storage.engine' THEN abs(-9223372036854775808) ELSE value END AS value
+                    FROM original_meta;
+                """
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            let reopened = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertThrowsError(try reopened.loadConfig(fallback: .default)) { error in
+                XCTAssertTrue(String(describing: error).contains("integer overflow"))
+            }
+        }
+    }
+}

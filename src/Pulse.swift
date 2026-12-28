@@ -73,6 +73,7 @@ final class PulseCoordinator: ObservableObject {
     private let durableStore = DurableStoreCoordinator.shared
     private let snapshotMerger = AccountSnapshotMerger()
     private let authenticatedSession = CodexAuthenticatedSession.shared
+    private var hasLoadedCache = false
     private var hasStarted = false
     private var isSyncing = false
     nonisolated(unsafe) private var syncTimer: Timer?
@@ -91,10 +92,7 @@ final class PulseCoordinator: ObservableObject {
         }
 
         self.hasStarted = true
-        self.cache = self.cacheStore.load()
-        self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
-            for: self.cache.accounts
-        )
+        self.loadCacheIfNeeded()
         self.lastObservedAuthSignature = self.currentAuthFileSignature()
         self.startAuthFileMonitor()
 
@@ -151,9 +149,18 @@ final class PulseCoordinator: ObservableObject {
         await self.syncNow()
     }
 
+    private func loadCacheIfNeeded() {
+        guard !hasLoadedCache, let stored = try? cacheStore.load() else { return }
+        cache = stored
+        removableAccountIDs = AccountRemovalResolver.removableAccountIDs(for: stored.accounts)
+        hasLoadedCache = true
+    }
+
     private func performSyncNow() async {
+        loadCacheIfNeeded()
+        guard hasLoadedCache else { return }
         self.removalSuppressions.beginRefresh()
-        let config = self.accountConfigStore.load()
+        guard let config = try? self.accountConfigStore.load() else { return }
         var incomingSnapshots: [AccountSnapshot] = []
         var didRefreshSystemState = false
 
@@ -205,7 +212,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     func removeAccount(_ account: AccountSnapshot) throws {
-        let existingConfig = self.accountConfigStore.load()
+        let existingConfig = try self.accountConfigStore.load()
         let removal = AccountRemovalResolver.remove(
             account,
             from: self.cache,
