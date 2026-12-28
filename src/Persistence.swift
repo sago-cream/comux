@@ -116,6 +116,22 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
     }
 
+    func removeImport(_ selected: AccountConfig) throws {
+        try queue.sync {
+            try prepareDatabaseIfNeededLocked()
+            try inTransactionLocked(event: "import.remove", touchedPaths: ["account_configs"]) {
+                let statement = try prepareLocked("DELETE FROM account_configs WHERE id = ? AND chatgpt_cookie = ?;")
+                defer { sqlite3_finalize(statement) }
+                bindText(selected.id, to: statement, index: 1)
+                bindText(selected.chatGPTCookie, to: statement, index: 2)
+                try stepDoneLocked(statement)
+                guard sqlite3_changes(database) == 1 else {
+                    throw DatabaseError.sqlite(message: "The source changed. Refresh and try again.")
+                }
+            }
+        }
+    }
+
     func saveCacheAndConfig(
         cache: CachePayload,
         config: PulseConfig,

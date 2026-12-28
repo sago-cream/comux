@@ -205,3 +205,26 @@ extension StorageRecoveryTests {
         XCTAssertNoThrow(try check(["plan_type": "team"]))
     }
 }
+
+extension StorageRecoveryTests {
+    func testRemovingUnboundSourcePreservesSiblingAndRejectsStaleSelection() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            func source(_ id: String, cookie: String) -> AccountConfig {
+                AccountConfig(id: id, label: "Team", email: "a@example.test", workspaceLabel: "Team",
+                    plan: "team", color: "blue", chatGPTCookie: cookie, source: nil,
+                    sessionEndpoint: nil, usageEndpoint: nil, accountHeader: nil)
+            }
+            let first = source("one", cookie: "fixture-secret")
+            let sibling = source("two", cookie: "fixture-two")
+            let config = PulseConfig(pollIntervalSeconds: 300, accounts: [first, sibling])
+            try store.saveCacheAndConfig(cache: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                                         config: config, event: "fixture")
+            XCTAssertFalse(ImportedSource(first).title.contains(first.chatGPTCookie))
+            XCTAssertThrowsError(try store.removeImport(source("one", cookie: "stale")))
+            try store.removeImport(first)
+            let restarted = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertEqual(try restarted.loadConfig(fallback: .default).accounts, [sibling])
+        }
+    }
+}
