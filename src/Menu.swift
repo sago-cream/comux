@@ -408,6 +408,7 @@ struct SlimDashboardPanelView: View {
     let onRemoveRequested: (AccountSnapshot) -> Void
     var manualLockStore: ManualUsageLockStore = .shared
     @AppStorage(MenuBarPeriod.storageKey) private var menuBarPeriod = MenuBarPeriod.fiveHours
+    @State private var pendingImport: ImportedSource?
     @State private var hoveredControlRowID: String?
 
     private var needsScrollView: Bool {
@@ -509,6 +510,24 @@ struct SlimDashboardPanelView: View {
                 isEnabled: !codexLoginStore.isAddingAccount
             ) {
                 self.onAddAccountRequested()
+            }
+
+            if !coordinator.importedSources.isEmpty {
+                Menu("Remove Imported Source…") {
+                    ForEach(coordinator.importedSources) { source in
+                        Button(source.title) { pendingImport = source }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .padding(.leading, controlTextLeadingInset)
+                .padding(.trailing, controlTextTrailingInset)
+                .frame(height: controlHeight)
+                .alert(item: $pendingImport) { source in
+                    Alert(title: Text("Remove imported source?"),
+                          message: Text("Stop refreshing \(source.title) and remove its cookie from active storage. Cached history and system sign-in will remain."),
+                          primaryButton: .cancel(),
+                          secondaryButton: .destructive(Text("Remove")) { coordinator.stopImport(source) })
+                }
             }
 
             self.controlRow(
