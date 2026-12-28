@@ -253,7 +253,7 @@ private struct AccountCardMenuTrigger: NSViewRepresentable {
             self.onEditDisplayName()
         }
 
-        @objc func handleManualLock(_ sender: NSMenuItem) {
+        @MainActor @objc func handleManualLock(_ sender: NSMenuItem) {
             guard let unlock = sender.representedObject as? Bool else { return }
             self.onManualLock(unlock)
         }
