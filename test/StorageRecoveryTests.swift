@@ -87,4 +87,32 @@ final class StorageRecoveryTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testUnreadableConfigBlocksRemovalButAllowsLogout() async throws {
+        let id = UUID().uuidString
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let paths = ComuxPaths(home: home)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+        let account = AccountSnapshot(
+            accountId: "a@example.test::org-a", label: "A", email: "a@example.test",
+            workspaceId: "org-a", workspaceLabel: "A", plan: "Team", source: "live system auth",
+            systemAuthProfileId: "a", isCurrentSystemAccount: true, lastSyncedAt: "", usageWindows: []
+        )
+        try store.saveCache(CachePayload(meta: CacheMeta(source: "test"), accounts: [account]), event: "fixture")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(paths.database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "DROP TABLE account_configs", nil, nil, nil), SQLITE_OK)
+        let coordinator = PulseCoordinator(durableStore: store, authURL: home.appendingPathComponent("absent"))
+        await coordinator.syncNow()
+        XCTAssertEqual(coordinator.cache.accounts.first?.isCurrentSystemAccount, false)
+        XCTAssertThrowsError(try coordinator.removeAccount(account))
+        XCTAssertEqual(coordinator.cache.accounts.count, 1)
+    }
 }

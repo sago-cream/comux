@@ -454,6 +454,9 @@ struct SlimDashboardPanelView: View {
 
     private var panelContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let message = coordinator.storageError {
+                Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
             self.accountCardStack
 
             self.controlStrip

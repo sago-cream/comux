@@ -2,7 +2,11 @@ import Foundation
 import SwiftUI
 
 final class CacheStore {
-    private let durableStore = DurableStoreCoordinator.shared
+    private let durableStore: DurableStoreCoordinator
+
+    init(durableStore: DurableStoreCoordinator) {
+        self.durableStore = durableStore
+    }
     private let snapshotMerger = AccountSnapshotMerger()
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -113,16 +117,6 @@ final class CacheStore {
         let currentDate = ISO8601DateFormatter().date(from: current.lastSyncedAt) ?? .distantPast
         let candidateDate = ISO8601DateFormatter().date(from: candidate.lastSyncedAt) ?? .distantPast
         return candidateDate >= currentDate ? candidate : current
-    }
-}
-
-final class AccountConfigStore {
-    private let durableStore = DurableStoreCoordinator.shared
-
-    func load() throws -> PulseConfig {
-        try self.durableStore.loadConfig(
-            fallback: .default
-        )
     }
 }
 
