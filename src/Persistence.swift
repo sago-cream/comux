@@ -94,9 +94,10 @@ final class DurableStoreCoordinator: @unchecked Sendable {
     // credentials from an in-flight request or recreate an absent config.
     func bindCookieSource(_ config: AccountConfig, to key: String) throws -> Bool {
         if let bound = config.snapshotKey {
+            let email = AccountIdentity.normalizedEmail(config.email)
             guard AccountIdentity.trimmedWorkspaceID(config.accountHeader) == nil,
-                  bound.hasPrefix("label:") || bound == AccountIdentity.normalizedEmail(config.email),
-                  key.hasPrefix(AccountIdentity.normalizedEmail(config.email) + "::") else { return false }
+                  bound.hasPrefix("label:") || bound == email,
+                  key.hasPrefix(email.isEmpty ? "workspace::" : email + "::") else { return false }
         }
         return try queue.sync {
             try prepareDatabaseIfNeededLocked()

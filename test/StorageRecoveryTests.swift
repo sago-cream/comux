@@ -182,6 +182,19 @@ extension StorageRecoveryTests {
         }
     }
 
+    func testLabelOnlyImportCanLearnWorkspaceWithoutEmail() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            var config = AccountConfig(id: "local", label: "Team", email: "",
+                workspaceLabel: "Team", plan: "team", color: "blue", chatGPTCookie: "fixture",
+                source: nil, sessionEndpoint: nil, usageEndpoint: nil, accountHeader: nil)
+            config.snapshotKey = AccountIdentity.key(for: config).storageKey
+            try store.saveCacheAndConfig(cache: CachePayload(meta: CacheMeta(source: "fixture"), accounts: []),
+                config: PulseConfig(pollIntervalSeconds: 300, accounts: [config]), event: "fixture")
+            XCTAssertTrue(try store.bindCookieSource(config, to: "workspace::org-a"))
+        }
+    }
+
     func testUsageRejectsContradictoryIdentityBeforePublishing() {
         func check(_ data: [String: Any]) throws {
             try UsageIdentity.validate(data, email: "a@example.test", workspace: "org-a")
