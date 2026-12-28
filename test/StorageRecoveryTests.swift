@@ -115,4 +115,40 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try coordinator.removeAccount(account))
         XCTAssertEqual(coordinator.cache.accounts.count, 1)
     }
+
+    func testRenamedDatabaseIncludesUncheckpointedCommit() throws {
+        try isolated { paths, defaults in
+            try FileManager.default.createDirectory(at: paths.oldRoot, withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(paths.oldDatabase.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            let sql = """
+                PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta VALUES ('storage.engine', 'sqlite'), ('config.poll_interval_seconds', '60');
+                PRAGMA wal_checkpoint(TRUNCATE);
+                UPDATE meta SET value='123' WHERE key='config.poll_interval_seconds';
+                """
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: paths.oldDatabase.path + "-wal"))
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertEqual(try store.loadConfig(fallback: .default).pollIntervalSeconds, 123)
+            XCTAssertEqual(sqlite3_exec(db, "UPDATE meta SET value='321' WHERE key='config.poll_interval_seconds'", nil, nil, nil), SQLITE_OK)
+            let reopened = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertEqual(try reopened.loadConfig(fallback: .default).pollIntervalSeconds, 123)
+        }
+    }
+
+    func testUnreadableSnapshotDoesNotPublishEmptyDatabase() throws {
+        try isolated { paths, defaults in
+            try FileManager.default.createDirectory(at: paths.oldRoot, withIntermediateDirectories: true)
+            try Data("invalid".utf8).write(to: paths.oldDatabase)
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertThrowsError(try store.loadConfig(fallback: .default))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.database.path))
+            try FileManager.default.removeItem(at: paths.oldDatabase)
+            XCTAssertTrue(try store.loadConfig(fallback: .default).accounts.isEmpty)
+        }
+    }
 }
