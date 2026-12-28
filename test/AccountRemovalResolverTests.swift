@@ -2,6 +2,19 @@ import XCTest
 @testable import Comux
 
 final class AccountRemovalResolverTests: XCTestCase {
+    func testRemovingWorkspaceKeepsSameNamedRawLabel() {
+        let email = "a@example.test"
+        let id = makeSnapshot(accountId: email + "::org-a", email: email,
+            workspaceId: "org-a", workspaceLabel: "Engineering", source: "live system auth")
+        let label = makeSnapshot(accountId: "legacy", email: email,
+            workspaceId: nil, workspaceLabel: "org-a", source: "native cookie sync")
+        let config = makeConfig(id: "legacy", email: email, workspaceLabel: "org-a", accountHeader: nil)
+        let result = AccountRemovalResolver.remove(id, from: CachePayload(meta: CacheMeta(source: "test"),
+            accounts: [id, label]), config: PulseConfig(pollIntervalSeconds: 300, accounts: [config]))
+        XCTAssertEqual(result.cache.accounts.map(\.accountId), ["legacy"])
+        XCTAssertEqual(result.config.accounts.map(\.id), ["legacy"])
+    }
+
     func testCacheOnlySystemAccountIsRemovable() {
         let account = self.makeSnapshot(
             accountId: "person@example.com::workspace-a",

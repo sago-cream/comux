@@ -14,7 +14,7 @@ final class CacheStore {
         return encoder
     }()
 
-    func load() throws -> CachePayload {
+    func load(afterMigration: ([AccountSnapshot], [AccountSnapshot]) -> Void) throws -> CachePayload {
         let payload = try self.durableStore.loadCache(
             fallback: self.emptyPayload()
         )
@@ -26,7 +26,8 @@ final class CacheStore {
         let originalData = try? self.encoder.encode(payload)
 
         if migratedData != originalData {
-            try? self.save(migratedPayload)
+            try self.save(migratedPayload)
+            afterMigration(payload.accounts, migratedPayload.accounts)
         }
 
         return migratedPayload
@@ -198,6 +199,48 @@ final class ManualUsageLockStore: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.deadlines = defaults.dictionary(forKey: Self.defaultsKey) as? [String: Double] ?? [:]
+    }
+
+    func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot],
+                   afterSaving save: () throws -> Void) rethrows {
+        try save()
+        reconcile(from: previous, to: accounts)
+    }
+
+    func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot]) {
+        guard !deadlines.isEmpty else { return }
+        var updated = deadlines
+        let keys = Set(accounts.map { AccountIdentity.key(for: $0).storageKey })
+        for old in previous {
+            let identity = AccountIdentity.key(for: old)
+            let label = old.workspaceLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let legacy = (identity.normalizedEmail.isEmpty ? "workspace" : identity.normalizedEmail) + "::" + label
+            if identity.workspaceSlot == nil, old.accountId == legacy, !label.isEmpty, !keys.contains(legacy),
+               let deadline = updated.removeValue(forKey: legacy) {
+                updated[identity.storageKey] = max(updated[identity.storageKey] ?? 0, deadline)
+            }
+            guard !keys.contains(identity.storageKey), let deadline = updated[identity.storageKey],
+                  old.source == "live system auth", isPersonalPlan(old.plan),
+                  normalizedWorkspaceLabel(old.workspaceLabel, plan: old.plan) == "Personal",
+                  identity.workspaceSlot?.hasPrefix("user-") != false,
+                  !identity.normalizedEmail.isEmpty,
+                  let profile = normalizedSystemAuthProfileID(old.systemAuthProfileId) else { continue }
+            let targets = accounts.filter { candidate in
+                let key = AccountIdentity.key(for: candidate)
+                return candidate.source == old.source && key.normalizedEmail == identity.normalizedEmail
+                    && key.workspaceSlot?.hasPrefix("user-") == true && isPersonalPlan(candidate.plan)
+                    && normalizedWorkspaceLabel(candidate.workspaceLabel, plan: candidate.plan) == "Personal"
+                    && normalizedSystemAuthProfileID(candidate.systemAuthProfileId) == profile
+            }
+            guard targets.count == 1, let target = targets.first else { continue }
+            let key = AccountIdentity.key(for: target).storageKey
+            updated.removeValue(forKey: identity.storageKey)
+            updated[key] = max(updated[key] ?? 0, deadline)
+        }
+        if updated != deadlines {
+            deadlines = updated
+            defaults.set(updated, forKey: Self.defaultsKey)
+        }
     }
 
     func deadline(for account: AccountSnapshot, now: Date = Date()) -> Date? {
