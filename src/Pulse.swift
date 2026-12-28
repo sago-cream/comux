@@ -65,7 +65,9 @@ final class PulseCoordinator: ObservableObject {
             source: "native-swift-cache"
         ),
         accounts: []
-    )
+    ) {
+        didSet { scheduleResetNotification() }
+    }
     @Published private(set) var removableAccountIDs = Set<String>()
 
     @Published var storageError: String?
@@ -89,6 +91,7 @@ final class PulseCoordinator: ObservableObject {
     nonisolated(unsafe) private var authMonitorFileDescriptor: CInt = -1
     private var lastObservedAuthSignature: AuthFileSignature?
     private var lastSyncCompletedAt: Date?
+    nonisolated(unsafe) private var resetTimer: Timer?
     private var authRetryTask: Task<Void, Never>?
     private var authRetryBackoff = RefreshRetryBackoff()
     private var needsSyncAfterCurrent = false
@@ -117,12 +120,27 @@ final class PulseCoordinator: ObservableObject {
 
     deinit {
         self.syncTimer?.invalidate()
+        self.resetTimer?.invalidate()
         self.authRetryTask?.cancel()
         self.authMonitorSource?.cancel()
         if self.authMonitorFileDescriptor >= 0 {
             close(self.authMonitorFileDescriptor)
             self.authMonitorFileDescriptor = -1
         }
+    }
+
+    private func scheduleResetNotification() {
+        resetTimer?.invalidate()
+        let windows = cache.accounts.flatMap(\.usageWindows)
+        guard let date = nextUsageReset(windows, after: Date()) else { return }
+        let timer = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.objectWillChange.send()
+                self?.scheduleResetNotification()
+            }
+        }
+        resetTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func syncNow(requestKind: RefreshRequestKind = .passive) async {
