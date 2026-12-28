@@ -14,7 +14,7 @@ final class CacheStore {
         return encoder
     }()
 
-    func load(beforeMigration: ([AccountSnapshot], [AccountSnapshot]) -> Void) throws -> CachePayload {
+    func load(afterMigration: ([AccountSnapshot], [AccountSnapshot]) -> Void) throws -> CachePayload {
         let payload = try self.durableStore.loadCache(
             fallback: self.emptyPayload()
         )
@@ -22,12 +22,12 @@ final class CacheStore {
         let migratedPayload = self.compactLoadedAccounts(
             in: self.migrateLegacyAccounts(in: payload)
         )
-        beforeMigration(payload.accounts, migratedPayload.accounts)
         let migratedData = try? self.encoder.encode(migratedPayload)
         let originalData = try? self.encoder.encode(payload)
 
         if migratedData != originalData {
-            try? self.save(migratedPayload)
+            try self.save(migratedPayload)
+            afterMigration(payload.accounts, migratedPayload.accounts)
         }
 
         return migratedPayload
@@ -201,7 +201,9 @@ final class ManualUsageLockStore: ObservableObject {
         self.deadlines = defaults.dictionary(forKey: Self.defaultsKey) as? [String: Double] ?? [:]
     }
 
-    func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot]) {
+    func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot],
+                   afterSaving save: () throws -> Void = {}) rethrows {
+        try save()
         guard !deadlines.isEmpty else { return }
         var updated = deadlines
         let keys = Set(accounts.map { AccountIdentity.key(for: $0).storageKey })

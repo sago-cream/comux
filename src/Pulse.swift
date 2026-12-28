@@ -884,8 +884,23 @@ final class PulseCoordinator: ObservableObject {
             systemStateWasRefreshed: systemStateWasRefreshed
         )
 
-        locks?.reconcile(from: cache.accounts, to: merged.accounts)
-        try? self.cacheStore.save(merged)
+        do {
+            if let locks {
+                try locks.reconcile(from: cache.accounts, to: merged.accounts) {
+                    try cacheStore.save(merged)
+                }
+            } else {
+                try cacheStore.save(merged)
+            }
+            storageError = nil
+        } catch {
+            storageError = "Couldn’t save refreshed accounts. " + error.localizedDescription
+            // Never leave an obsolete current indicator visible after logout.
+            if systemStateWasRefreshed {
+                cache = snapshotMerger.merge(existing: cache, incoming: [], systemStateWasRefreshed: true)
+            }
+            return
+        }
         self.cache = merged
         self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
             for: merged.accounts

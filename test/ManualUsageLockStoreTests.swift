@@ -53,6 +53,10 @@ final class ManualUsageLockStoreTests: XCTestCase {
         let scoped = makeAccount(workspace: "user-abc", reset: nil, profile: "one")
         let peer = makeAccount(workspace: "user-def", reset: nil, profile: "two")
         store.lock(old, now: now)
+        XCTAssertThrowsError(try store.reconcile(from: [old], to: [scoped]) {
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        XCTAssertEqual(ManualUsageLockStore(defaults: defaults).deadline(for: old, now: now), reset)
         store.reconcile(from: [old], to: [peer])
         XCTAssertNil(store.deadline(for: peer, now: now))
         store.reconcile(from: [old], to: [scoped, peer])
