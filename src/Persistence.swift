@@ -272,17 +272,45 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
     private func copyRenamedDatabaseIfNeededLocked() throws {
         let fileManager = FileManager.default
-        guard !fileManager.fileExists(atPath: paths.database.path(percentEncoded: false)),
-              fileManager.fileExists(atPath: paths.oldDatabase.path(percentEncoded: false))
-        else {
-            return
+        func exists(_ url: URL) throws -> Bool {
+            do {
+                _ = try fileManager.attributesOfItem(atPath: url.path)
+                return true
+            } catch CocoaError.fileReadNoSuchFile {
+                return false
+            }
         }
+        guard try !exists(paths.database), try exists(paths.oldDatabase) else { return }
 
-        try fileManager.createDirectory(
-            at: paths.root,
-            withIntermediateDirectories: true
-        )
-        try fileManager.copyItem(at: paths.oldDatabase, to: paths.database)
+        try fileManager.createDirectory(at: paths.root, withIntermediateDirectories: true)
+        // A running CodexMux can still have committed pages in its WAL.
+        let scratch = paths.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: scratch) }
+        let snapshot = scratch.appendingPathComponent("store.sqlite")
+        try Self.backup(from: paths.oldDatabase, to: snapshot)
+        // Publish a complete snapshot without replacing a competing first launch.
+        try fileManager.linkItem(at: snapshot, to: paths.database)
+    }
+
+    private static func backup(from source: URL, to destination: URL) throws {
+        var reader: OpaquePointer?
+        var writer: OpaquePointer?
+        defer {
+            sqlite3_close(writer)
+            sqlite3_close(reader)
+        }
+        guard sqlite3_open_v2(source.path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              sqlite3_open_v2(destination.path, &writer, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              let backup = sqlite3_backup_init(writer, "main", reader, "main") else {
+            throw DatabaseError.openFailed("Could not snapshot the previous CodexMux database.")
+        }
+        let result = sqlite3_backup_step(backup, -1)
+        let finished = sqlite3_backup_finish(backup)
+        guard result == SQLITE_DONE, finished == SQLITE_OK,
+              sqlite3_exec(writer, "PRAGMA journal_mode=DELETE", nil, nil, nil) == SQLITE_OK else {
+            throw DatabaseError.sqlite(message: "Could not finish migrating CodexMux. Close it and retry.")
+        }
     }
 
     private func migrateLegacyStorageIfNeededLocked() throws {
