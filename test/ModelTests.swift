@@ -121,10 +121,9 @@ final class ModelTests: XCTestCase {
             )
         }
 
-        let longer = [window("15-hour window"), window("25h"), window("1.5h")]
+        let longer = [window("130-day window"), window("15-hour window"), window("25h"), window("1.5h")]
         for item in longer {
             XCTAssertNil(windowDuration(for: item), item.label)
-            XCTAssertEqual(displayWindowLabel(for: item), item.label)
         }
         for valid in [window("Rolling 5-hour window"), window("5H"), window("Primary", hours: 5)] {
             let snapshot = AccountSnapshot(
@@ -135,7 +134,6 @@ final class ModelTests: XCTestCase {
             )
             XCTAssertEqual(snapshot.fiveHourWindow, valid)
             XCTAssertEqual(windowDuration(for: valid), 18_000)
-            XCTAssertEqual(displayWindowLabel(for: valid), "5h")
         }
     }
 

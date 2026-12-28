@@ -33,7 +33,7 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
         // Both the JSON importer and the original SQLite backfill assigned
         // seven days to every legacy long window, including monthly plans.
         if id == "legacy-weekly", durationSeconds == 604800,
-           label.range(of: #"(?i)\b(monthly|30[- ]?d(?:ays?)?)\b"#, options: .regularExpression) != nil {
+           Self.hasMonthlyLabel(label) {
             self.durationSeconds = 30 * 86400
         } else {
             self.durationSeconds = durationSeconds
@@ -75,6 +75,10 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
             usedPercentage: 0,
             resetsAt: ""
         )
+    }
+
+    static func hasMonthlyLabel(_ label: String) -> Bool {
+        label.range(of: #"(?i)\b(monthly|30[- ]?d(?:ays?)?)\b"#, options: .regularExpression) != nil
     }
 
     var isFiveHourWindow: Bool {

@@ -147,63 +147,6 @@ func usageWindowResetText(for window: UsageWindow, now: Date = Date()) -> String
     return "Resets in \(formatCountdown(window.resetsAt, now: now))"
 }
 
-func resetPaceText(for window: UsageWindow) -> String {
-    guard window.available else {
-        return "No usage access"
-    }
-
-    if hasJustReset(window) {
-        return "Fresh"
-    }
-
-    if displayRemainingPercentage(for: window) == 0 {
-        return "Used up • Resets in \(formatCountdown(window.resetsAt))"
-    }
-
-    let delta = currentExpectationDelta(for: window)
-    let deltaText = delta > 0 ? "+\(delta)%" : "\(delta)%"
-    return "\(deltaText) • Resets in \(formatCountdown(window.resetsAt))"
-}
-
-func currentExpectationDelta(for window: UsageWindow) -> Int {
-    displayRemainingPercentage(for: window) - Int(round(expectedRemainingPercentage(for: window)))
-}
-
-func displayWindowLabel(for window: UsageWindow) -> String {
-    if let durationSeconds = window.durationSeconds, durationSeconds > 0 {
-        let day = 24 * 60 * 60
-        let hour = 60 * 60
-
-        if durationSeconds == 7 * day {
-            return "Weekly"
-        }
-
-        if durationSeconds.isMultiple(of: day) {
-            return "\(durationSeconds / day)d"
-        }
-
-        if durationSeconds.isMultiple(of: hour) {
-            return "\(durationSeconds / hour)h"
-        }
-    }
-
-    let label = window.label.lowercased()
-
-    if label.contains("30-day") || label.contains("30d") || label.contains("monthly") {
-        return "30d"
-    }
-
-    if label.contains("week") {
-        return "Weekly"
-    }
-
-    if window.isFiveHourWindow {
-        return "5h"
-    }
-
-    return window.label
-}
-
 func isPersonalPlan(_ plan: String) -> Bool {
     let normalized = plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return normalized.contains("free")
@@ -332,7 +275,7 @@ func windowDuration(for window: UsageWindow) -> TimeInterval? {
 
     let label = window.label.lowercased()
 
-    if label.contains("30-day") || label.contains("30d") || label.contains("monthly") {
+    if UsageWindow.hasMonthlyLabel(label) {
         return 30 * 24 * 60 * 60
     }
 
@@ -413,7 +356,7 @@ private struct HeadroomKey {
     }
 
     func delta(clock: () -> Date) -> Int {
-        // Match currentExpectationDelta's separate reads even if a reset occurs between them.
+        // Preserve separate clock reads even if a reset occurs between them.
         let current = current(at: clock())
         let now = clock()
         guard let resetDate, let duration else { return current }
