@@ -336,7 +336,7 @@ struct CachePayload: Codable {
     let accounts: [AccountSnapshot]
 }
 
-struct AccountConfig: Codable, Identifiable, Sendable {
+struct AccountConfig: Codable, Identifiable, Sendable, Equatable {
     let id: String
     let label: String
     let email: String
@@ -348,6 +348,10 @@ struct AccountConfig: Codable, Identifiable, Sendable {
     let sessionEndpoint: String?
     let usageEndpoint: String?
     let accountHeader: String?
+    // Local provenance only. Never send this as a request header.
+    var snapshotKey: String? = nil
+
+    var removalKey: String { snapshotKey ?? AccountIdentity.key(for: self).storageKey }
 }
 
 struct PulseConfig: Codable {

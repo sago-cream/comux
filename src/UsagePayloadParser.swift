@@ -173,3 +173,15 @@ enum ResetCreditsPayloadParser {
         return ISO8601DateFormatter().date(from: value)
     }
 }
+
+enum UsageIdentity {
+    static func validate(_ payload: [String: Any], email: String?, workspace: String?) throws {
+        for (field, expected) in [("email", email), ("account_id", workspace)] {
+            guard let expected = AccountIdentity.trimmedWorkspaceID(expected),
+                  let value = payload[field], !(value is NSNull) else { continue }
+            guard let returned = value as? String,
+                  returned.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == expected.lowercased()
+            else { throw PulseError.invalidUsageResponse }
+        }
+    }
+}

@@ -90,6 +90,25 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
     }
 
+    // Persist the association before publishing the snapshot. Never rewrite
+    // credentials from an in-flight request or recreate an absent config.
+    func bindCookieSource(_ config: AccountConfig, to key: String) throws -> Bool {
+        try queue.sync {
+            try prepareDatabaseIfNeededLocked()
+            let statement = try prepareLocked("""
+                UPDATE account_configs SET snapshot_key = ?
+                WHERE id = ? AND snapshot_key IS NULL AND chatgpt_cookie = ? AND email = ?;
+                """)
+            defer { sqlite3_finalize(statement) }
+            bindText(key, to: statement, index: 1)
+            bindText(config.id, to: statement, index: 2)
+            bindText(config.chatGPTCookie, to: statement, index: 3)
+            bindText(config.email, to: statement, index: 4)
+            try stepDoneLocked(statement)
+            return sqlite3_changes(database) == 1
+        }
+    }
+
     func saveCacheAndConfig(
         cache: CachePayload,
         config: PulseConfig,
@@ -229,6 +248,9 @@ final class DurableStoreCoordinator: @unchecked Sendable {
             );
             """
         )
+        if try !columnExistsLocked(table: "account_configs", column: "snapshot_key") {
+            try executeLocked("ALTER TABLE account_configs ADD COLUMN snapshot_key TEXT;")
+        }
         try self.executeLocked(
             """
             CREATE TABLE IF NOT EXISTS usage_windows (
@@ -887,7 +909,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
                 source,
                 session_endpoint,
                 usage_endpoint,
-                account_header
+                account_header, snapshot_key
             FROM account_configs
             ORDER BY label COLLATE NOCASE ASC;
             """
@@ -909,7 +931,8 @@ final class DurableStoreCoordinator: @unchecked Sendable {
                     source: self.columnText(statement, index: 7),
                     sessionEndpoint: self.columnText(statement, index: 8),
                     usageEndpoint: self.columnText(statement, index: 9),
-                    accountHeader: self.columnText(statement, index: 10)
+                    accountHeader: self.columnText(statement, index: 10),
+                    snapshotKey: self.columnText(statement, index: 11)
                 )
             )
         }
@@ -933,8 +956,8 @@ final class DurableStoreCoordinator: @unchecked Sendable {
                 source,
                 session_endpoint,
                 usage_endpoint,
-                account_header
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                account_header, snapshot_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         )
         defer { sqlite3_finalize(statement) }
@@ -954,6 +977,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
             self.bindOptionalText(config.sessionEndpoint, to: statement, index: 9)
             self.bindOptionalText(config.usageEndpoint, to: statement, index: 10)
             self.bindOptionalText(config.accountHeader, to: statement, index: 11)
+            self.bindOptionalText(config.snapshotKey, to: statement, index: 12)
 
             try self.stepDoneLocked(statement)
         }

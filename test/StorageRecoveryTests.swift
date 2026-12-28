@@ -58,7 +58,7 @@ final class StorageRecoveryTests: XCTestCase {
                 CREATE VIEW account_configs AS SELECT abs(-9223372036854775808) AS id,
                     '' AS label, '' AS email, '' AS workspace_label, '' AS plan, '' AS color,
                     '' AS chatgpt_cookie, '' AS source, '' AS session_endpoint,
-                    '' AS usage_endpoint, '' AS account_header;
+                    '' AS usage_endpoint, '' AS account_header, NULL AS snapshot_key;
                 """
             XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
             XCTAssertThrowsError(try store.loadConfig(fallback: .default))
@@ -150,5 +150,42 @@ final class StorageRecoveryTests: XCTestCase {
             try FileManager.default.removeItem(at: paths.oldDatabase)
             XCTAssertTrue(try store.loadConfig(fallback: .default).accounts.isEmpty)
         }
+    }
+}
+
+extension StorageRecoveryTests {
+    func testLearnedWorkspaceRemovalSurvivesRestartWithoutChangingRequestHeader() throws {
+        try isolated { paths, defaults in
+            let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            let config = AccountConfig(id: "local", label: "Team", email: "a@example.test",
+                workspaceLabel: "Team", plan: "team", color: "blue", chatGPTCookie: "fixture",
+                source: nil, sessionEndpoint: nil, usageEndpoint: nil, accountHeader: nil)
+            let account = AccountSnapshot(accountId: "a@example.test::org-a", label: "A", email: config.email,
+                workspaceId: "org-a", workspaceLabel: "Renamed", plan: "team", source: "native cookie sync",
+                systemAuthProfileId: nil, isCurrentSystemAccount: false, lastSyncedAt: "", usageWindows: [])
+            let cache = CachePayload(meta: CacheMeta(source: "fixture"), accounts: [account])
+            try store.saveCacheAndConfig(cache: cache, config: PulseConfig(pollIntervalSeconds: 300,
+                accounts: [config]), event: "fixture")
+            XCTAssertTrue(try store.bindCookieSource(config, to: account.accountId))
+            let reopened = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            let saved = try reopened.loadConfig(fallback: .default)
+            XCTAssertNil(try XCTUnwrap(saved.accounts.first).accountHeader)
+            XCTAssertEqual(saved.accounts.first?.snapshotKey, account.accountId)
+            let removal = AccountRemovalResolver.remove(account, from: cache, config: saved)
+            try reopened.saveCacheAndConfig(cache: removal.cache, config: removal.config, event: "test.remove")
+            XCTAssertFalse(try store.bindCookieSource(config, to: account.accountId))
+            let restarted = DurableStoreCoordinator(paths: paths, defaults: defaults)
+            XCTAssertTrue(try restarted.loadConfig(fallback: .default).accounts.isEmpty)
+        }
+    }
+
+    func testUsageRejectsContradictoryIdentityBeforePublishing() {
+        func check(_ data: [String: Any]) throws {
+            try UsageIdentity.validate(data, email: "a@example.test", workspace: "org-a")
+        }
+        XCTAssertThrowsError(try check(["email": "peer@example.test"]))
+        XCTAssertThrowsError(try check(["account_id": "org-b"]))
+        XCTAssertNoThrow(try check(["account_id": "ORG-A", "email": " A@example.test "]))
+        XCTAssertNoThrow(try check(["plan_type": "team"]))
     }
 }
