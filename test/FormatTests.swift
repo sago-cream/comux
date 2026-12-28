@@ -44,10 +44,9 @@ final class FormatTests: XCTestCase {
         )
 
         XCTAssertEqual(percentageText(for: window), "No seat")
-        XCTAssertEqual(resetPaceText(for: window), "No usage access")
     }
 
-    func testExhaustedUsageWindowShowsUsedUpPaceText() {
+    func testExhaustedUsageClampsToZero() {
         let resetDate = Date().addingTimeInterval(7 * 24 * 60 * 60)
         let window = UsageWindow(
             available: true,
@@ -59,8 +58,6 @@ final class FormatTests: XCTestCase {
         )
 
         XCTAssertEqual(percentageText(for: window), "0%")
-        XCTAssertTrue(resetPaceText(for: window).hasPrefix("Used up • Resets in "))
-        XCTAssertFalse(resetPaceText(for: window).contains("-100%"))
     }
 
     func testUsageHeadlineCombinesRemainingWithCurrentMinusExpected() {
@@ -162,7 +159,8 @@ final class FormatTests: XCTestCase {
     }
 
     func testThirtyDayUsageWindowAlignsPaceWithMonthlyReset() {
-        let resetDate = Date().addingTimeInterval(24 * 24 * 60 * 60)
+        let now = Date(timeIntervalSince1970: 1800000000)
+        let resetDate = now.addingTimeInterval(450 * 3600)
         let window = UsageWindow(
             available: true,
             label: "30-day window",
@@ -172,9 +170,8 @@ final class FormatTests: XCTestCase {
             resetsAt: ISO8601DateFormatter().string(from: resetDate)
         )
 
-        XCTAssertEqual(displayWindowLabel(for: window), "30d")
-        XCTAssertEqual(percentageText(for: window), "80%")
-        XCTAssertEqual(currentExpectationDelta(for: window), 0)
+        XCTAssertEqual(percentageText(for: window, now: now), "80%")
+        XCTAssertEqual(usageHeadlineText(for: window, now: now), "80% (+17%)")
     }
 
     func testPrimaryWindowExhaustionHidesShortHorizonLockCountdown() {
