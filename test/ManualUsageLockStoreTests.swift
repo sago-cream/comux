@@ -41,11 +41,31 @@ final class ManualUsageLockStoreTests: XCTestCase {
         XCTAssertEqual(store.deadline(for: makeAccount(workspace: "a", reset: nil), now: now), reset)
     }
 
-    private func makeAccount(workspace: String?, reset: Date?) -> AccountSnapshot {
+    @MainActor
+    func testLockMovesOnlyToMatchingPersonalProfileAndSurvivesRestart() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ManualUsageLockStore(defaults: defaults)
+        let reset = Date(timeIntervalSince1970: 1800000300)
+        let now = reset.addingTimeInterval(-60)
+        let old = makeAccount(workspace: nil, reset: reset, profile: "one")
+        let scoped = makeAccount(workspace: "user-abc", reset: nil, profile: "one")
+        let peer = makeAccount(workspace: "user-def", reset: nil, profile: "two")
+        store.lock(old, now: now)
+        store.reconcile(from: [old], to: [peer])
+        XCTAssertNil(store.deadline(for: peer, now: now))
+        store.reconcile(from: [old], to: [scoped, peer])
+        let restarted = ManualUsageLockStore(defaults: defaults)
+        XCTAssertEqual(restarted.deadline(for: scoped, now: now), reset)
+        XCTAssertNil(restarted.deadline(for: old, now: now))
+    }
+
+    private func makeAccount(workspace: String?, reset: Date?, profile: String? = nil) -> AccountSnapshot {
         AccountSnapshot(
             accountId: "account", label: "Account", email: "same@example.com",
-            workspaceId: workspace, workspaceLabel: "Raw workspace", plan: "Codex Team",
-            source: "test", systemAuthProfileId: nil, isCurrentSystemAccount: false,
+            workspaceId: workspace, workspaceLabel: profile == nil ? "Raw workspace" : "", plan: profile == nil ? "Codex Team" : "Codex Free",
+            source: profile == nil ? "test" : "live system auth", systemAuthProfileId: profile, isCurrentSystemAccount: false,
             lastSyncedAt: "", usageWindows: reset.map {
                 [UsageWindow(id: "five-hour", scope: .shortHorizon, durationSeconds: 18000,
                     available: true, label: "5-hour", usedMinutes: 297, limitMinutes: 300,

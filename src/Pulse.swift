@@ -71,11 +71,13 @@ final class PulseCoordinator: ObservableObject {
     @Published private(set) var removableAccountIDs = Set<String>()
 
     @Published var storageError: String?
+    private let locks: ManualUsageLockStore?
     private let cacheStore: CacheStore
     private let durableStore: DurableStoreCoordinator
     private let authURL: URL
 
     init(durableStore: DurableStoreCoordinator = .shared, authURL: URL = ComuxPaths.codexAuth) {
+        locks = durableStore === DurableStoreCoordinator.shared ? .shared : nil
         self.durableStore = durableStore
         self.cacheStore = CacheStore(durableStore: durableStore)
         self.authURL = authURL
@@ -179,7 +181,7 @@ final class PulseCoordinator: ObservableObject {
         guard !hasLoadedCache else { return }
         let stored: CachePayload
         do {
-            stored = try cacheStore.load()
+            stored = try cacheStore.load { locks?.reconcile(from: $0, to: $1) }
             storageError = nil
         } catch {
             storageError = "Couldn’t load saved accounts. Comux will retry. " + error.localizedDescription
@@ -882,6 +884,7 @@ final class PulseCoordinator: ObservableObject {
             systemStateWasRefreshed: systemStateWasRefreshed
         )
 
+        locks?.reconcile(from: cache.accounts, to: merged.accounts)
         try? self.cacheStore.save(merged)
         self.cache = merged
         self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
