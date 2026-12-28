@@ -68,11 +68,20 @@ final class PulseCoordinator: ObservableObject {
     )
     @Published private(set) var removableAccountIDs = Set<String>()
 
-    private let cacheStore = CacheStore()
-    private let accountConfigStore = AccountConfigStore()
-    private let durableStore = DurableStoreCoordinator.shared
+    @Published var storageError: String?
+    private let cacheStore: CacheStore
+    private let durableStore: DurableStoreCoordinator
+    private let authURL: URL
+
+    init(durableStore: DurableStoreCoordinator = .shared, authURL: URL = ComuxPaths.codexAuth) {
+        self.durableStore = durableStore
+        self.cacheStore = CacheStore(durableStore: durableStore)
+        self.authURL = authURL
+    }
+
     private let snapshotMerger = AccountSnapshotMerger()
     private let authenticatedSession = CodexAuthenticatedSession.shared
+    private var hasLoadedCache = false
     private var hasStarted = false
     private var isSyncing = false
     nonisolated(unsafe) private var syncTimer: Timer?
@@ -91,10 +100,7 @@ final class PulseCoordinator: ObservableObject {
         }
 
         self.hasStarted = true
-        self.cache = self.cacheStore.load()
-        self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
-            for: self.cache.accounts
-        )
+        self.loadCacheIfNeeded()
         self.lastObservedAuthSignature = self.currentAuthFileSignature()
         self.startAuthFileMonitor()
 
@@ -151,9 +157,26 @@ final class PulseCoordinator: ObservableObject {
         await self.syncNow()
     }
 
+    private func loadCacheIfNeeded() {
+        guard !hasLoadedCache else { return }
+        let stored: CachePayload
+        do {
+            stored = try cacheStore.load()
+            storageError = nil
+        } catch {
+            storageError = "Couldn’t load saved accounts. Comux will retry. " + error.localizedDescription
+            return
+        }
+        cache = stored
+        removableAccountIDs = AccountRemovalResolver.removableAccountIDs(for: stored.accounts)
+        hasLoadedCache = true
+    }
+
     private func performSyncNow() async {
+        loadCacheIfNeeded()
+        guard hasLoadedCache else { return }
         self.removalSuppressions.beginRefresh()
-        let config = self.accountConfigStore.load()
+        let config = (try? durableStore.loadConfig(fallback: .default)) ?? .default
         var incomingSnapshots: [AccountSnapshot] = []
         var didRefreshSystemState = false
 
@@ -192,7 +215,6 @@ final class PulseCoordinator: ObservableObject {
         ) {
             self.publishMergedSnapshots(
                 incomingSnapshots,
-                config: config,
                 systemStateWasRefreshed: didRefreshSystemState
             )
         }
@@ -205,7 +227,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     func removeAccount(_ account: AccountSnapshot) throws {
-        let existingConfig = self.accountConfigStore.load()
+        let existingConfig = try durableStore.loadConfig(fallback: .default)
         let removal = AccountRemovalResolver.remove(
             account,
             from: self.cache,
@@ -469,11 +491,11 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func loadSystemIdentity() throws -> SystemAuthIdentity? {
-        guard FileManager.default.fileExists(atPath: ComuxPaths.codexAuth.path(percentEncoded: false)) else {
+        guard FileManager.default.fileExists(atPath: authURL.path(percentEncoded: false)) else {
             return nil
         }
 
-        let data = try Data(contentsOf: ComuxPaths.codexAuth)
+        let data = try Data(contentsOf: authURL)
         guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = payload["tokens"] as? [String: Any],
               let accessToken = tokens["access_token"] as? String
@@ -831,7 +853,6 @@ final class PulseCoordinator: ObservableObject {
 
     private func publishMergedSnapshots(
         _ snapshots: [AccountSnapshot],
-        config: PulseConfig,
         systemStateWasRefreshed: Bool = false
     ) {
         let unsuppressedSnapshots = snapshots.filter {
@@ -877,7 +898,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func startAuthFileMonitor() {
-        let authDirectoryURL = ComuxPaths.codexAuth.deletingLastPathComponent()
+        let authDirectoryURL = authURL.deletingLastPathComponent()
         let directoryPath = authDirectoryURL.path(percentEncoded: false)
         let fileDescriptor = open(directoryPath, O_EVTONLY)
 
@@ -925,7 +946,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func currentAuthFileSignature() -> AuthFileSignature? {
-        let authPath = ComuxPaths.codexAuth.path(percentEncoded: false)
+        let authPath = authURL.path(percentEncoded: false)
 
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: authPath) else {
             return nil

@@ -2,7 +2,11 @@ import Foundation
 import SwiftUI
 
 final class CacheStore {
-    private let durableStore = DurableStoreCoordinator.shared
+    private let durableStore: DurableStoreCoordinator
+
+    init(durableStore: DurableStoreCoordinator) {
+        self.durableStore = durableStore
+    }
     private let snapshotMerger = AccountSnapshotMerger()
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -10,8 +14,8 @@ final class CacheStore {
         return encoder
     }()
 
-    func load() -> CachePayload {
-        let payload = self.durableStore.loadCache(
+    func load() throws -> CachePayload {
+        let payload = try self.durableStore.loadCache(
             fallback: self.emptyPayload()
         )
 
@@ -116,23 +120,13 @@ final class CacheStore {
     }
 }
 
-final class AccountConfigStore {
-    private let durableStore = DurableStoreCoordinator.shared
-
-    func load() -> PulseConfig {
-        self.durableStore.loadConfig(
-            fallback: .default
-        )
-    }
-}
-
 final class DisplayNameStore: ObservableObject {
     @Published private(set) var displayNames: [String: String]
 
     private let durableStore = DurableStoreCoordinator.shared
 
     init(displayNames: [String: String]? = nil) {
-        self.displayNames = displayNames ?? self.durableStore.loadDisplayNames()
+        self.displayNames = displayNames ?? (try? self.durableStore.loadDisplayNames()) ?? [:]
     }
 
     private func persistDisplayNames(_ displayNames: [String: String]) {
@@ -162,7 +156,7 @@ final class DisplayNameStore: ObservableObject {
     }
 
     func saveDisplayNames(_ values: [String: String], for accounts: [AccountSnapshot]) {
-        var nextDisplayNames = self.durableStore.loadDisplayNames()
+        guard var nextDisplayNames = try? self.durableStore.loadDisplayNames() else { return }
 
         for account in accounts {
             let email = self.normalizedEmail(for: account)
@@ -183,7 +177,7 @@ final class DisplayNameStore: ObservableObject {
     }
 
     func removeDisplayName(for account: AccountSnapshot) {
-        var nextDisplayNames = self.durableStore.loadDisplayNames()
+        guard var nextDisplayNames = try? self.durableStore.loadDisplayNames() else { return }
         let email = self.normalizedEmail(for: account)
 
         if !email.isEmpty {

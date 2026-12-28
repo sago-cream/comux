@@ -28,13 +28,18 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.comux.storage", qos: .userInitiated)
     private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
     private let legacyDefaultsKey = "comux.nicknames.v1"
     private let renamedLegacyDefaultsKey = "codex" + "mux.nicknames.v1"
     private let olderLegacyDefaultsKey = "codexboard.nicknames.v1"
     private var database: OpaquePointer?
 
-    private init() {}
+    private let paths: ComuxPaths
+    private let defaults: UserDefaults
+
+    init(paths: ComuxPaths = .standard, defaults: UserDefaults = .standard) {
+        self.paths = paths
+        self.defaults = defaults
+    }
 
     deinit {
         if let database {
@@ -42,20 +47,16 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
     }
 
-    func loadCache(fallback: @autoclosure () -> CachePayload) -> CachePayload {
-        self.queue.sync {
-            do {
-                try self.prepareDatabaseIfNeededLocked()
+    func loadCache(fallback: @autoclosure () -> CachePayload) throws -> CachePayload {
+        try self.queue.sync {
+            try self.prepareDatabaseIfNeededLocked()
 
-                let source = try self.metaValueLocked(for: "cache.source") ?? fallback().meta.source
-                let accounts = try self.fetchAccountSnapshotsLocked()
-                return CachePayload(
-                    meta: CacheMeta(source: source),
-                    accounts: accounts
-                )
-            } catch {
-                return fallback()
-            }
+            let source = try self.metaValueLocked(for: "cache.source") ?? fallback().meta.source
+            let accounts = try self.fetchAccountSnapshotsLocked()
+            return CachePayload(
+                meta: CacheMeta(source: source),
+                accounts: accounts
+            )
         }
     }
 
@@ -75,21 +76,17 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
     }
 
-    func loadConfig(fallback: @autoclosure () -> PulseConfig) -> PulseConfig {
-        self.queue.sync {
-            do {
-                try self.prepareDatabaseIfNeededLocked()
-                let pollIntervalText = try self.metaValueLocked(for: "config.poll_interval_seconds")
-                let pollInterval = pollIntervalText.flatMap(Double.init) ?? fallback().pollIntervalSeconds
-                let accounts = try self.fetchAccountConfigsLocked()
+    func loadConfig(fallback: @autoclosure () -> PulseConfig) throws -> PulseConfig {
+        try self.queue.sync {
+            try self.prepareDatabaseIfNeededLocked()
+            let pollIntervalText = try self.metaValueLocked(for: "config.poll_interval_seconds")
+            let pollInterval = pollIntervalText.flatMap(Double.init) ?? fallback().pollIntervalSeconds
+            let accounts = try self.fetchAccountConfigsLocked()
 
-                return PulseConfig(
-                    pollIntervalSeconds: pollInterval,
-                    accounts: accounts
-                )
-            } catch {
-                return fallback()
-            }
+            return PulseConfig(
+                pollIntervalSeconds: pollInterval,
+                accounts: accounts
+            )
         }
     }
 
@@ -112,14 +109,10 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
     }
 
-    func loadDisplayNames() -> [String: String] {
-        self.queue.sync {
-            do {
-                try self.prepareDatabaseIfNeededLocked()
-                return try self.fetchDisplayNamesLocked()
-            } catch {
-                return [:]
-            }
+    func loadDisplayNames() throws -> [String: String] {
+        try self.queue.sync {
+            try self.prepareDatabaseIfNeededLocked()
+            return try self.fetchDisplayNamesLocked()
         }
     }
 
@@ -143,7 +136,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         try self.copyRenamedDatabaseIfNeededLocked()
 
         try FileManager.default.createDirectory(
-            at: ComuxPaths.root,
+            at: paths.root,
             withIntermediateDirectories: true
         )
 
@@ -151,7 +144,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
 
         guard sqlite3_open_v2(
-            ComuxPaths.database.path(percentEncoded: false),
+            paths.database.path(percentEncoded: false),
             &database,
             flags,
             nil
@@ -279,17 +272,17 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
     private func copyRenamedDatabaseIfNeededLocked() throws {
         let fileManager = FileManager.default
-        guard !fileManager.fileExists(atPath: ComuxPaths.database.path(percentEncoded: false)),
-              fileManager.fileExists(atPath: ComuxPaths.oldDatabase.path(percentEncoded: false))
+        guard !fileManager.fileExists(atPath: paths.database.path(percentEncoded: false)),
+              fileManager.fileExists(atPath: paths.oldDatabase.path(percentEncoded: false))
         else {
             return
         }
 
         try fileManager.createDirectory(
-            at: ComuxPaths.root,
+            at: paths.root,
             withIntermediateDirectories: true
         )
-        try fileManager.copyItem(at: ComuxPaths.oldDatabase, to: ComuxPaths.database)
+        try fileManager.copyItem(at: paths.oldDatabase, to: paths.database)
     }
 
     private func migrateLegacyStorageIfNeededLocked() throws {
@@ -297,9 +290,9 @@ final class DurableStoreCoordinator: @unchecked Sendable {
             return
         }
 
-        let cache = self.loadLegacyCacheLocked()
-        let config = self.loadLegacyConfigLocked()
-        let legacyDisplayNames = self.loadLegacyDisplayNamesLocked()
+        let cache = try self.loadLegacyCacheLocked()
+        let config = try self.loadLegacyConfigLocked()
+        let legacyDisplayNames = try self.loadLegacyDisplayNamesLocked()
         let displayNames = self.emailDisplayNames(
             fromRawDisplayNames: legacyDisplayNames,
             accounts: cache.accounts
@@ -439,61 +432,50 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         try self.replaceMetaValueLocked("true", for: "usage_windows.schema.v1")
     }
 
-    private func loadLegacyCacheLocked() -> CachePayload {
-        guard let data = try? self.dataFromRenamedStorage(
-            primary: ComuxPaths.cache,
-            renamed: ComuxPaths.oldCache
-        ),
-              let payload = try? self.decoder.decode(CachePayload.self, from: data) else {
-            return CachePayload(
-                meta: CacheMeta(source: "native-swift-cache"),
-                accounts: []
-            )
-        }
-
-        return payload
+    private func loadLegacyCacheLocked() throws -> CachePayload {
+        try Self.legacyPayload(CachePayload.self, primary: paths.cache, renamed: paths.oldCache)
+            ?? CachePayload(meta: CacheMeta(source: "native-swift-cache"), accounts: [])
     }
 
-    private func loadLegacyConfigLocked() -> PulseConfig {
-        guard let data = try? self.dataFromRenamedStorage(
-            primary: ComuxPaths.config,
-            renamed: ComuxPaths.oldConfig
-        ),
-              let config = try? self.decoder.decode(PulseConfig.self, from: data) else {
-            return .default
-        }
-
-        return config
+    private func loadLegacyConfigLocked() throws -> PulseConfig {
+        try Self.legacyPayload(PulseConfig.self, primary: paths.config, renamed: paths.oldConfig)
+            ?? .default
     }
 
-    private func loadLegacyDisplayNamesLocked() -> [String: String] {
-        if let data = try? self.dataFromRenamedStorage(
-            primary: ComuxPaths.legacyDisplayNames,
-            renamed: ComuxPaths.oldLegacyDisplayNames
-        ),
-           let payload = try? self.decoder.decode(DisplayNamePayload.self, from: data) {
+    private func loadLegacyDisplayNamesLocked() throws -> [String: String] {
+        if let payload = try Self.legacyPayload(
+            DisplayNamePayload.self,
+            primary: paths.legacyDisplayNames,
+            renamed: paths.oldLegacyDisplayNames
+        ) {
             return payload.displayNames
         }
 
-        let legacyDisplayNames = UserDefaults.standard.dictionary(forKey: self.legacyDefaultsKey) as? [String: String] ?? [:]
+        let legacyDisplayNames = defaults.dictionary(forKey: self.legacyDefaultsKey) as? [String: String] ?? [:]
         if !legacyDisplayNames.isEmpty {
             return legacyDisplayNames
         }
 
-        let renamedLegacyDisplayNames = UserDefaults.standard.dictionary(forKey: self.renamedLegacyDefaultsKey) as? [String: String] ?? [:]
+        let renamedLegacyDisplayNames = defaults.dictionary(forKey: self.renamedLegacyDefaultsKey) as? [String: String] ?? [:]
         if !renamedLegacyDisplayNames.isEmpty {
             return renamedLegacyDisplayNames
         }
 
-        return UserDefaults.standard.dictionary(forKey: self.olderLegacyDefaultsKey) as? [String: String] ?? [:]
+        return defaults.dictionary(forKey: self.olderLegacyDefaultsKey) as? [String: String] ?? [:]
     }
 
-    private func dataFromRenamedStorage(primary: URL, renamed: URL) throws -> Data {
-        if let data = try? Data(contentsOf: primary) {
-            return data
+    // Only absence permits fallback. An unreadable source must remain retryable.
+    private static func legacyPayload<T: Decodable>(_ type: T.Type, primary: URL, renamed: URL) throws -> T? {
+        for url in [primary, renamed] {
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            }
+            return try JSONDecoder().decode(type, from: data)
         }
-
-        return try Data(contentsOf: renamed)
+        return nil
     }
 
     private func inTransactionLocked(
@@ -538,7 +520,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         let statement = try self.prepareLocked("PRAGMA table_info(\(table));")
         defer { sqlite3_finalize(statement) }
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             if self.columnText(statement, index: 1) == column {
                 return true
             }
@@ -554,7 +536,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
 
         sqlite3_bind_text(statement, 1, table, -1, SQLITE_TRANSIENT)
-        return sqlite3_step(statement) == SQLITE_ROW
+        return try self.hasRowLocked(statement)
     }
 
     private func metaValueLocked(for key: String) throws -> String? {
@@ -567,7 +549,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         sqlite3_bind_text(statement, 1, key, -1, SQLITE_TRANSIENT)
 
-        if sqlite3_step(statement) == SQLITE_ROW {
+        if try self.hasRowLocked(statement) {
             return self.columnText(statement, index: 0)
         }
 
@@ -623,7 +605,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         var snapshots: [AccountSnapshot] = []
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             let accountID = self.columnText(statement, index: 0) ?? ""
             let weekly = UsageWindow(
                 available: sqlite3_column_int(statement, 10) != 0,
@@ -796,7 +778,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         var windowsByAccount: [String: [UsageWindow]] = [:]
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             let accountID = self.columnText(statement, index: 0) ?? ""
             let rawScope = self.columnText(statement, index: 2) ?? ""
             let durationSeconds = sqlite3_column_type(statement, 3) == SQLITE_NULL
@@ -886,7 +868,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         var configs: [AccountConfig] = []
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             configs.append(
                 AccountConfig(
                     id: self.columnText(statement, index: 0) ?? "",
@@ -957,7 +939,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         var displayNames: [String: String] = [:]
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             if let email = self.columnText(statement, index: 0),
                let displayName = self.columnText(statement, index: 1) {
                 displayNames[email] = displayName
@@ -1000,7 +982,7 @@ final class DurableStoreCoordinator: @unchecked Sendable {
 
         var displayNames: [String: String] = [:]
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while try self.hasRowLocked(statement) {
             if let key = self.columnText(statement, index: 0),
                let displayName = self.columnText(statement, index: 1) {
                 displayNames[key] = displayName
@@ -1076,6 +1058,15 @@ final class DurableStoreCoordinator: @unchecked Sendable {
         }
 
         return statement
+    }
+
+    private func hasRowLocked(_ statement: OpaquePointer?) throws -> Bool {
+        guard let database else { throw DatabaseError.notOpen }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw DatabaseError.sqlite(message: String(cString: sqlite3_errmsg(database)))
+        }
     }
 
     private func stepDoneLocked(_ statement: OpaquePointer?) throws {
