@@ -88,7 +88,8 @@ final class PulseCoordinator: ObservableObject {
     private var isSyncing = false
     nonisolated(unsafe) private var syncTimer: Timer?
     nonisolated(unsafe) private var authMonitorSource: DispatchSourceFileSystemObject?
-    nonisolated(unsafe) private var authMonitorFileDescriptor: CInt = -1
+    private var discoveryTask: Task<Void, Never>?
+    private var retryAfter: Date?
     private var lastObservedAuthSignature: AuthFileSignature?
     private var lastSyncCompletedAt: Date?
     nonisolated(unsafe) private var resetTimer: Timer?
@@ -123,10 +124,7 @@ final class PulseCoordinator: ObservableObject {
         self.resetTimer?.invalidate()
         self.authRetryTask?.cancel()
         self.authMonitorSource?.cancel()
-        if self.authMonitorFileDescriptor >= 0 {
-            close(self.authMonitorFileDescriptor)
-            self.authMonitorFileDescriptor = -1
-        }
+        self.discoveryTask?.cancel()
     }
 
     private func scheduleResetNotification() {
@@ -144,6 +142,10 @@ final class PulseCoordinator: ObservableObject {
     }
 
     func syncNow(requestKind: RefreshRequestKind = .passive) async {
+        if requestKind == .stateChange {
+            authRetryTask?.cancel()
+            authRetryTask = nil
+        }
         if self.isSyncing {
             if RefreshCoalescingPolicy.shouldQueueFollowUp(
                 isSyncing: true,
@@ -198,19 +200,33 @@ final class PulseCoordinator: ObservableObject {
         var incomingSnapshots: [AccountSnapshot] = []
         var didRefreshSystemState = false
 
-        do {
-            let systemRefresh = try await self.buildSystemSnapshotRefresh()
-            self.resetAuthRefreshRetry()
-            incomingSnapshots.append(contentsOf: systemRefresh)
-            didRefreshSystemState = true
-        } catch {
-            if SystemRefreshErrorPolicy.shouldTreatAsRefreshedSystemState(error) {
+        let signature = currentAuthFileSignature()
+        if signature != lastObservedAuthSignature {
+            resetAuthRefreshRetry()
+            lastObservedAuthSignature = signature
+        }
+        let identity = try? loadSystemIdentity()
+        if cache.accounts.contains(where: { $0.isCurrentSystemAccount == true && identity?.matchesCurrent($0) != true }) {
+            publishMergedSnapshots([], systemStateWasRefreshed: true)
+        }
+
+        if let retryAfter, retryAfter > Date() {
+            scheduleAuthRefreshRetryIfNeeded()
+        } else {
+            do {
+                let systemRefresh = try await self.buildSystemSnapshotRefresh()
                 self.resetAuthRefreshRetry()
+                incomingSnapshots.append(contentsOf: systemRefresh)
                 didRefreshSystemState = true
-                self.removalSuppressions.clearSystemAuthSuppressions()
-            } else {
-                self.lastObservedAuthSignature = self.currentAuthFileSignature()
-                self.scheduleAuthRefreshRetryIfNeeded()
+            } catch {
+                if SystemRefreshErrorPolicy.shouldTreatAsRefreshedSystemState(error) {
+                    self.resetAuthRefreshRetry()
+                    didRefreshSystemState = true
+                    self.removalSuppressions.clearSystemAuthSuppressions()
+                } else {
+                    retryAfter = (error as? RefreshThrottle)?.until
+                    self.scheduleAuthRefreshRetryIfNeeded()
+                }
             }
         }
 
@@ -219,6 +235,11 @@ final class PulseCoordinator: ObservableObject {
             limit: RefreshConcurrencyPolicy.maximumConcurrentFetches
         ) { [self] account in
             try? await self.buildCookieSnapshot(for: account)
+        }
+        guard signature == currentAuthFileSignature(), !needsSyncAfterCurrent else {
+            resetAuthRefreshRetry()
+            needsSyncAfterCurrent = true
+            return
         }
         // The ordered results correspond to the config captured before the first suspension.
         for (account, snapshot) in zip(config.accounts, configuredSnapshots ?? []) {
@@ -237,7 +258,6 @@ final class PulseCoordinator: ObservableObject {
             )
         }
 
-        self.lastObservedAuthSignature = self.currentAuthFileSignature()
     }
 
     func isRemovable(_ account: AccountSnapshot) -> Bool {
@@ -596,6 +616,7 @@ final class PulseCoordinator: ObservableObject {
         }
 
         let (data, response) = try await self.authenticatedSession.data(for: request)
+        try RefreshThrottle.check(response)
         return try UsagePayloadParser.parse(
             data: data,
             response: response
@@ -664,6 +685,7 @@ final class PulseCoordinator: ObservableObject {
             accountHeader: accountHeader
         )
         let (data, response) = try await self.authenticatedSession.data(for: request)
+        try RefreshThrottle.check(response)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PulseError.workspaceListUnavailable
         }
@@ -893,6 +915,7 @@ final class PulseCoordinator: ObservableObject {
         self.authRetryTask?.cancel()
         self.authRetryTask = nil
         self.authRetryBackoff.reset()
+        retryAfter = nil
     }
 
     private func scheduleAuthRefreshRetryIfNeeded() {
@@ -902,7 +925,7 @@ final class PulseCoordinator: ObservableObject {
 
         // Keep the first retry fast for session transitions, then back off
         // during outages instead of refreshing every account once a second.
-        let delay = self.authRetryBackoff.takeDelay()
+        let delay = min(86400, max(self.authRetryBackoff.takeDelay(), retryAfter?.timeIntervalSinceNow ?? 0))
         self.authRetryTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .seconds(delay))
@@ -911,7 +934,7 @@ final class PulseCoordinator: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             self.authRetryTask = nil
-            await self.syncNow(requestKind: .stateChange)
+            await self.syncNow()
         }
     }
 
@@ -921,10 +944,12 @@ final class PulseCoordinator: ObservableObject {
         let fileDescriptor = open(directoryPath, O_EVTONLY)
 
         guard fileDescriptor >= 0 else {
+            discoveryTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                self?.startAuthFileMonitor()
+            }
             return
         }
-
-        self.authMonitorFileDescriptor = fileDescriptor
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fileDescriptor,
             eventMask: [.write, .rename, .delete, .extend, .attrib],
@@ -932,35 +957,26 @@ final class PulseCoordinator: ObservableObject {
         )
 
         source.setEventHandler { [weak self] in
-            guard let self else {
-                return
+            guard let self, let monitor = self.authMonitorSource else { return }
+            if !monitor.data.intersection([.delete, .rename]).isEmpty {
+                monitor.cancel()
+                self.authMonitorSource = nil
+                self.startAuthFileMonitor()
             }
-
-            let currentSignature = self.currentAuthFileSignature()
-            guard currentSignature != self.lastObservedAuthSignature else {
-                return
-            }
-
-            self.lastObservedAuthSignature = currentSignature
-            self.resetAuthRefreshRetry()
-            Task { @MainActor in
-                await self.syncNow(requestKind: .stateChange)
-            }
+            self.authFileChangedIfNeeded()
         }
-
-        source.setCancelHandler { [weak self] in
-            guard let self else {
-                return
-            }
-
-            if self.authMonitorFileDescriptor >= 0 {
-                close(self.authMonitorFileDescriptor)
-                self.authMonitorFileDescriptor = -1
-            }
-        }
-
+        source.setCancelHandler { close(fileDescriptor) }
         self.authMonitorSource = source
         source.resume()
+        authFileChangedIfNeeded()
+    }
+
+    private func authFileChangedIfNeeded() {
+        let signature = currentAuthFileSignature()
+        guard signature != lastObservedAuthSignature else { return }
+        lastObservedAuthSignature = signature
+        resetAuthRefreshRetry()
+        Task { @MainActor in await self.syncNow(requestKind: .stateChange) }
     }
 
     private func currentAuthFileSignature() -> AuthFileSignature? {
@@ -974,6 +990,7 @@ final class PulseCoordinator: ObservableObject {
         let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
 
         return AuthFileSignature(
+            inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
             modificationDate: modificationDate,
             size: size
         )
@@ -981,6 +998,7 @@ final class PulseCoordinator: ObservableObject {
 }
 
 private struct AuthFileSignature: Equatable {
+    let inode: UInt64?
     let modificationDate: Date
     let size: Int64
 }

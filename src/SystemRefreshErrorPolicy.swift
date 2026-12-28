@@ -14,3 +14,32 @@ enum SystemRefreshErrorPolicy {
         }
     }
 }
+
+struct RefreshThrottle: Error {
+    let until: Date
+
+    static func check(_ response: URLResponse, now: Date = Date()) throws {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 429 else { return }
+        let raw = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) ?? ""
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        let interval = Double(raw) ?? formatter.date(from: raw)?.timeIntervalSince(now) ?? 120
+        throw RefreshThrottle(until: now.addingTimeInterval(interval.isFinite ? max(1, interval) : 120))
+    }
+}
+
+extension SystemAuthIdentity {
+    func matchesCurrent(_ account: AccountSnapshot) -> Bool {
+        let profile = normalizedSystemAuthProfileID(subject ?? email)
+        let stored = normalizedSystemAuthProfileID(account.systemAuthProfileId)
+        if let profile, let stored, profile != stored { return false }
+        if let email, AccountIdentity.normalizedEmail(email) != AccountIdentity.normalizedEmail(account.email) {
+            return false
+        }
+        let slot = AccountIdentity.trimmedWorkspaceID(accountId)?.lowercased()
+        guard slot == AccountIdentity.key(for: account).workspaceSlot else { return false }
+        return (profile != nil && profile == stored) || email != nil || slot != nil
+    }
+}
