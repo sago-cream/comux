@@ -39,7 +39,22 @@ extension SystemAuthIdentity {
             return false
         }
         let slot = AccountIdentity.trimmedWorkspaceID(accountId)?.lowercased()
-        guard slot == AccountIdentity.key(for: account).workspaceSlot else { return false }
+        if let slot, slot != AccountIdentity.key(for: account).workspaceSlot { return false }
         return (profile != nil && profile == stored) || email != nil || slot != nil
+    }
+}
+
+struct WorkspaceCooldowns {
+    private var deadlines: [String: Date] = [:]
+
+    mutating func deferRequests(_ id: String, until date: Date) {
+        deadlines[id.lowercased()] = date
+    }
+
+    mutating func allows(_ id: String, now: Date = Date()) -> Bool {
+        let key = id.lowercased()
+        if let deadline = deadlines[key], deadline > now { return false }
+        deadlines.removeValue(forKey: key)
+        return true
     }
 }

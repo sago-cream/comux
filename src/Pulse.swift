@@ -90,6 +90,7 @@ final class PulseCoordinator: ObservableObject {
     nonisolated(unsafe) private var authMonitorSource: DispatchSourceFileSystemObject?
     private var discoveryTask: Task<Void, Never>?
     private var retryAfter: Date?
+    private var workspaceCooldowns = WorkspaceCooldowns()
     private var lastObservedAuthSignature: AuthFileSignature?
     private var lastSyncCompletedAt: Date?
     nonisolated(unsafe) private var resetTimer: Timer?
@@ -393,12 +394,19 @@ final class PulseCoordinator: ObservableObject {
         identity: SystemAuthIdentity
     ) async throws -> AccountSnapshot? {
         let workspaceAccountID = AccountIdentity.trimmedWorkspaceID(workspaceItem.id)
-        let rawUsage = try await self.fetchUsagePayload(
-            accessToken: identity.accessToken,
-            cookieHeader: nil,
-            usageEndpoint: "https://chatgpt.com/backend-api/wham/usage",
-            accountHeader: workspaceAccountID
-        )
+        guard workspaceCooldowns.allows(workspaceItem.id) else { return nil }
+        let rawUsage: [String: Any]
+        do {
+            rawUsage = try await self.fetchUsagePayload(
+                accessToken: identity.accessToken,
+                cookieHeader: nil,
+                usageEndpoint: "https://chatgpt.com/backend-api/wham/usage",
+                accountHeader: workspaceAccountID
+            )
+        } catch let throttle as RefreshThrottle {
+            workspaceCooldowns.deferRequests(workspaceItem.id, until: throttle.until)
+            return nil
+        }
         let responseWorkspaceAccountID = self.normalizeWorkspaceAccountID(
             rawUsage["account_id"] as? String
         )

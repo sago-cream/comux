@@ -33,12 +33,22 @@ extension RefreshRetryBackoffTests {
         let current = AccountSnapshot(accountId: "a@example.test::org-a", label: "A", email: "a@example.test",
             workspaceId: "org-a", workspaceLabel: "Team", plan: "Team", source: "live system auth",
             systemAuthProfileId: "a", isCurrentSystemAccount: true, lastSyncedAt: "", usageWindows: [])
-        func matches(_ slot: String, _ subject: String) -> Bool {
+        func matches(_ slot: String?, _ subject: String) -> Bool {
             SystemAuthIdentity(accessToken: "fixture", accountId: slot, email: current.email, name: nil,
                 planType: nil, organizationTitles: [], subject: subject).matchesCurrent(current)
         }
+        XCTAssertTrue(matches(nil, "a"))
         XCTAssertTrue(matches("org-a", "a"))
         XCTAssertFalse(matches("org-b", "a"))
         XCTAssertFalse(matches("org-a", "b"))
+    }
+
+    func testRemoteCooldownKeepsSiblingWorkspacesAvailable() {
+        var cooldowns = WorkspaceCooldowns()
+        let deadline = Date(timeIntervalSince1970: 300)
+        cooldowns.deferRequests("org-a", until: deadline)
+        XCTAssertFalse(cooldowns.allows("ORG-A", now: deadline.addingTimeInterval(-1)))
+        XCTAssertTrue(cooldowns.allows("org-b", now: deadline.addingTimeInterval(-1)))
+        XCTAssertTrue(cooldowns.allows("org-a", now: deadline))
     }
 }
