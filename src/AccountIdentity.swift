@@ -84,8 +84,10 @@ enum AccountIdentity {
             return "\(normalizedEmail)::\(normalizedWorkspaceID)"
         }
 
-        if !normalizedEmail.isEmpty && !normalizedWorkspace.isEmpty {
-            return "\(normalizedEmail)::\(normalizedWorkspace)"
+        if normalizedWorkspaceID.isEmpty && !normalizedWorkspace.isEmpty {
+            // A raw label can be identical to a real workspace ID.
+            return "label:" + Data(normalizedEmail.utf8).base64EncodedString()
+                + ":" + Data(normalizedWorkspace.utf8).base64EncodedString()
         }
 
         if !normalizedEmail.isEmpty {
@@ -96,7 +98,7 @@ enum AccountIdentity {
             return "workspace::\(normalizedWorkspaceID)"
         }
 
-        return normalizedWorkspace.isEmpty ? UUID().uuidString : "workspace::\(normalizedWorkspace)"
+        return UUID().uuidString
     }
 
     static func key(
