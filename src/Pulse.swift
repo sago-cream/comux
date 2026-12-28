@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -58,6 +59,19 @@ struct RefreshRetryBackoff {
     }
 }
 
+// The menu never needs access to cookies or endpoint URLs.
+struct ImportedSource: Identifiable, Equatable {
+    let id: String
+    let title: String
+    private let credentialFingerprint: SHA256.Digest
+
+    init(_ config: AccountConfig) {
+        id = config.id
+        credentialFingerprint = SHA256.hash(data: Data(config.chatGPTCookie.utf8))
+        title = [config.email, config.workspaceLabel, config.id].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
 @MainActor
 final class PulseCoordinator: ObservableObject {
     @Published var cache = CachePayload(
@@ -70,6 +84,7 @@ final class PulseCoordinator: ObservableObject {
     }
     @Published private(set) var removableAccountIDs = Set<String>()
 
+    @Published private(set) var importedSources: [ImportedSource] = []
     @Published var storageError: String?
     private let locks: ManualUsageLockStore?
     private let cacheStore: CacheStore
@@ -255,6 +270,7 @@ final class PulseCoordinator: ObservableObject {
         guard cookieTask == nil else { return }
         do {
             let configs = try durableStore.loadConfig(fallback: .default).accounts
+            importedSources = configs.map(ImportedSource.init)
             guard !configs.isEmpty else { return }
             cookieTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -304,6 +320,23 @@ final class PulseCoordinator: ObservableObject {
 
     }
 
+    func stopImport(_ source: ImportedSource) {
+        do {
+            let configs = try durableStore.loadConfig(fallback: .default).accounts
+            guard let selected = configs.first(where: { ImportedSource($0) == source }) else {
+                importedSources = configs.map(ImportedSource.init)
+                storageError = "The imported source changed. Select it again to remove it."
+                return
+            }
+            try durableStore.removeImport(selected)
+            storageError = nil
+            cookieTask?.cancel()
+            importedSources = configs.filter { $0.id != source.id }.map(ImportedSource.init)
+        } catch {
+            storageError = "Couldn’t remove the imported source. " + error.localizedDescription
+        }
+    }
+
     func isRemovable(_ account: AccountSnapshot) -> Bool {
         self.removableAccountIDs.contains(account.accountId)
     }
@@ -329,6 +362,7 @@ final class PulseCoordinator: ObservableObject {
         )
 
         cookieTask?.cancel()
+        importedSources = removal.config.accounts.map(ImportedSource.init)
         self.removalSuppressions.suppressRemoval(of: account)
         self.cache = removal.cache
         self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
