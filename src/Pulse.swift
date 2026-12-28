@@ -96,6 +96,9 @@ final class PulseCoordinator: ObservableObject {
     private var lastObservedAuthSignature: AuthFileSignature?
     private var lastSyncCompletedAt: Date?
     nonisolated(unsafe) private var resetTimer: Timer?
+    private var cookieTask: Task<Void, Never>?
+    private var cookieCooldowns = WorkspaceCooldowns()
+    private var liveKeys = Set<String>()
     private var authRetryTask: Task<Void, Never>?
     private var authRetryBackoff = RefreshRetryBackoff()
     private var needsSyncAfterCurrent = false
@@ -123,6 +126,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     deinit {
+        self.cookieTask?.cancel()
         self.syncTimer?.invalidate()
         self.resetTimer?.invalidate()
         self.authRetryTask?.cancel()
@@ -199,7 +203,6 @@ final class PulseCoordinator: ObservableObject {
         loadCacheIfNeeded()
         guard hasLoadedCache else { return }
         self.removalSuppressions.beginRefresh()
-        let config = (try? durableStore.loadConfig(fallback: .default)) ?? .default
         var incomingSnapshots: [AccountSnapshot] = []
         var didRefreshSystemState = false
 
@@ -233,24 +236,12 @@ final class PulseCoordinator: ObservableObject {
             }
         }
 
-        let configuredSnapshots = try? await BoundedConcurrency.map(
-            config.accounts,
-            limit: RefreshConcurrencyPolicy.maximumConcurrentFetches
-        ) { [self] account in
-            try? await self.buildCookieSnapshot(for: account)
-        }
         guard signature == currentAuthFileSignature(), !needsSyncAfterCurrent else {
             resetAuthRefreshRetry()
             needsSyncAfterCurrent = true
             return
         }
-        // The ordered results correspond to the config captured before the first suspension.
-        for (account, snapshot) in zip(config.accounts, configuredSnapshots ?? []) {
-            if let snapshot, !self.removalSuppressions.shouldDiscardReply(snapshot, requestedBy: account) {
-                incomingSnapshots.append(snapshot)
-            }
-        }
-
+        if didRefreshSystemState { liveKeys = Set(incomingSnapshots.map(\.accountId)) }
         if RefreshPublicationPolicy.shouldPublish(
             snapshotCount: incomingSnapshots.count,
             systemStateWasRefreshed: didRefreshSystemState
@@ -260,6 +251,56 @@ final class PulseCoordinator: ObservableObject {
                 systemStateWasRefreshed: didRefreshSystemState
             )
         }
+        // Cookie latency must not hold the system refresh or its next timer tick.
+        guard cookieTask == nil else { return }
+        do {
+            let configs = try durableStore.loadConfig(fallback: .default).accounts
+            guard !configs.isEmpty else { return }
+            cookieTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.cookieTask = nil }
+                await self.refreshCookies(configs)
+            }
+        } catch {
+            storageError = "Couldn’t load imported accounts. " + error.localizedDescription
+        }
+    }
+
+    private func refreshCookies(_ requests: [AccountConfig]) async {
+        let results = try? await BoundedConcurrency.map(
+            requests, limit: RefreshConcurrencyPolicy.maximumConcurrentFetches
+        ) { [self] config in
+            await self.cookieResult(config)
+        }
+        guard !Task.isCancelled, let results else { return }
+        do {
+            let current = try durableStore.loadConfig(fallback: .default).accounts
+            var snapshots: [AccountSnapshot] = []
+            for (config, result) in zip(requests, results) {
+                guard let snapshot = result, current.contains(config),
+                      !removalSuppressions.shouldDiscardReply(snapshot, requestedBy: config) else { continue }
+                let key = snapshot.accountId
+                if config.snapshotKey != key {
+                    guard try durableStore.bindCookieSource(config, to: key) else { continue }
+                }
+                guard !liveKeys.contains(key), !cache.accounts.contains(where: {
+                    $0.accountId == key && $0.isCurrentSystemAccount == true
+                }) else { continue }
+                snapshots.append(snapshot)
+            }
+            if !snapshots.isEmpty { publishMergedSnapshots(snapshots) }
+        } catch {
+            storageError = "Couldn’t save imported account sources. " + error.localizedDescription
+        }
+    }
+
+    private func cookieResult(_ config: AccountConfig) async -> AccountSnapshot? {
+        guard cookieCooldowns.allows(config.id) else { return nil }
+        do { return try await buildCookieSnapshot(for: config) }
+        catch let limit as RefreshThrottle {
+            cookieCooldowns.deferRequests(config.id, until: limit.until)
+        } catch {}
+        return nil
 
     }
 
@@ -287,6 +328,7 @@ final class PulseCoordinator: ObservableObject {
             event: "account.remove"
         )
 
+        cookieTask?.cancel()
         self.removalSuppressions.suppressRemoval(of: account)
         self.cache = removal.cache
         self.removableAccountIDs = AccountRemovalResolver.removableAccountIDs(
@@ -306,6 +348,7 @@ final class PulseCoordinator: ObservableObject {
             usageEndpoint: "https://chatgpt.com/backend-api/wham/usage",
             accountHeader: identity.accountId
         )
+        try UsageIdentity.validate(currentUsage, email: identity.email, workspace: identity.accountId)
         let currentWorkspaceAccountID = self.normalizeWorkspaceAccountID(
             (currentUsage["account_id"] as? String) ?? identity.accountId
         )
@@ -409,16 +452,7 @@ final class PulseCoordinator: ObservableObject {
             workspaceCooldowns.deferRequests(workspaceItem.id, until: throttle.until)
             return nil
         }
-        let responseWorkspaceAccountID = self.normalizeWorkspaceAccountID(
-            rawUsage["account_id"] as? String
-        )
-
-        if let workspaceAccountID,
-           responseWorkspaceAccountID != nil,
-           responseWorkspaceAccountID != self.normalizeWorkspaceAccountID(workspaceAccountID) {
-            return nil
-        }
-
+        try UsageIdentity.validate(rawUsage, email: identity.email, workspace: workspaceAccountID)
         let resetCredits = try? await self.fetchRateLimitResetCredits(
             accessToken: identity.accessToken,
             cookieHeader: nil,
@@ -507,9 +541,9 @@ final class PulseCoordinator: ObservableObject {
             usageEndpoint: account.usageEndpoint ?? "https://chatgpt.com/backend-api/wham/usage",
             accountHeader: account.accountHeader
         )
-        let workspaceAccountID = account.accountHeader?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? account.accountHeader?.trimmingCharacters(in: .whitespacesAndNewlines)
-            : (rawUsage["account_id"] as? String)
+        try UsageIdentity.validate(rawUsage, email: account.email, workspace: account.accountHeader)
+        let workspaceAccountID = AccountIdentity.trimmedWorkspaceID(account.accountHeader)
+            ?? AccountIdentity.trimmedWorkspaceID(rawUsage["account_id"] as? String)
         let workspaceLabel = (try? await self.fetchWorkspaceLabel(
             accessToken: accessToken,
             cookieHeader: account.chatGPTCookie,
@@ -591,13 +625,19 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func fetchAccessToken(for account: AccountConfig) async throws -> String {
-        let sessionURL = URL(string: account.sessionEndpoint ?? "https://chatgpt.com/api/auth/session")!
+        guard let sessionURL = URL(string: account.sessionEndpoint ?? "https://chatgpt.com/api/auth/session") else {
+            throw PulseError.invalidSessionToken
+        }
         var request = URLRequest(url: sessionURL)
         request.setValue(account.chatGPTCookie, forHTTPHeaderField: "Cookie")
         request.setValue("https://chatgpt.com", forHTTPHeaderField: "Origin")
 
-        let (data, _) = try await self.authenticatedSession.data(for: request)
+        let (data, response) = try await self.authenticatedSession.data(for: request)
+        try RefreshThrottle.check(response)
         let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let user = payload?["user"] as? [String: Any] {
+            try UsageIdentity.validate(user, email: account.email, workspace: nil)
+        }
         let accessToken = payload?["accessToken"] as? String
 
         guard let accessToken, !accessToken.isEmpty else {
@@ -613,7 +653,8 @@ final class PulseCoordinator: ObservableObject {
         usageEndpoint: String,
         accountHeader: String?
     ) async throws -> [String: Any] {
-        var request = URLRequest(url: URL(string: usageEndpoint)!)
+        guard let url = URL(string: usageEndpoint) else { throw PulseError.invalidUsageResponse }
+        var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
@@ -1085,7 +1126,7 @@ enum AccountRemovalResolver {
     ) -> (cache: CachePayload, config: PulseConfig) {
         let removedIdentity = identity(for: account)
         let filteredConfigAccounts = config.accounts.filter {
-            AccountIdentity.key(for: $0).storageKey != removedIdentity
+            $0.removalKey != removedIdentity
         }
         let filteredAccounts = cache.accounts.filter { candidate in
             candidate.accountId != account.accountId && identity(for: candidate) != removedIdentity
