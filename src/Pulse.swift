@@ -76,7 +76,17 @@ final class PulseCoordinator: ObservableObject {
     private let durableStore: DurableStoreCoordinator
     private let authURL: URL
 
-    init(durableStore: DurableStoreCoordinator = .shared, authURL: URL = ComuxPaths.codexAuth) {
+    private let systemFetch: (@MainActor (SystemAuthIdentity) async throws -> [AccountSnapshot])?
+    private let cookieFetch: (@MainActor (AccountConfig) async throws -> AccountSnapshot)?
+
+    init(
+        durableStore: DurableStoreCoordinator = .shared,
+        authURL: URL = ComuxPaths.codexAuth,
+        systemFetch: (@MainActor (SystemAuthIdentity) async throws -> [AccountSnapshot])? = nil,
+        cookieFetch: (@MainActor (AccountConfig) async throws -> AccountSnapshot)? = nil
+    ) {
+        self.systemFetch = systemFetch
+        self.cookieFetch = cookieFetch
         locks = durableStore === DurableStoreCoordinator.shared ? .shared : nil
         self.durableStore = durableStore
         self.cacheStore = CacheStore(durableStore: durableStore)
@@ -96,7 +106,7 @@ final class PulseCoordinator: ObservableObject {
     private var lastObservedAuthSignature: AuthFileSignature?
     private var lastSyncCompletedAt: Date?
     nonisolated(unsafe) private var resetTimer: Timer?
-    private var cookieTask: Task<Void, Never>?
+    private(set) var cookieTask: Task<Void, Never>?
     private var cookieCooldowns = WorkspaceCooldowns()
     private var liveKeys = Set<String>()
     private var authRetryTask: Task<Void, Never>?
@@ -342,6 +352,7 @@ final class PulseCoordinator: ObservableObject {
             return []
         }
 
+        if let systemFetch { return try await systemFetch(identity) }
         let currentUsage = try await self.fetchUsagePayload(
             accessToken: identity.accessToken,
             cookieHeader: nil,
@@ -534,6 +545,7 @@ final class PulseCoordinator: ObservableObject {
     }
 
     private func buildCookieSnapshot(for account: AccountConfig) async throws -> AccountSnapshot {
+        if let cookieFetch { return try await cookieFetch(account) }
         let accessToken = try await self.fetchAccessToken(for: account)
         let rawUsage = try await self.fetchUsagePayload(
             accessToken: accessToken,
