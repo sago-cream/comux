@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -62,9 +63,11 @@ struct RefreshRetryBackoff {
 struct ImportedSource: Identifiable, Equatable {
     let id: String
     let title: String
+    private let credentialFingerprint: SHA256.Digest
 
     init(_ config: AccountConfig) {
         id = config.id
+        credentialFingerprint = SHA256.hash(data: Data(config.chatGPTCookie.utf8))
         title = [config.email, config.workspaceLabel, config.id].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -322,9 +325,11 @@ final class PulseCoordinator: ObservableObject {
             let configs = try durableStore.loadConfig(fallback: .default).accounts
             guard let selected = configs.first(where: { ImportedSource($0) == source }) else {
                 importedSources = configs.map(ImportedSource.init)
+                storageError = "The imported source changed. Select it again to remove it."
                 return
             }
             try durableStore.removeImport(selected)
+            storageError = nil
             cookieTask?.cancel()
             importedSources = configs.filter { $0.id != source.id }.map(ImportedSource.init)
         } catch {

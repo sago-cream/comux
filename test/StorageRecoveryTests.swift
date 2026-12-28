@@ -207,7 +207,8 @@ extension StorageRecoveryTests {
 }
 
 extension StorageRecoveryTests {
-    func testRemovingUnboundSourcePreservesSiblingAndRejectsStaleSelection() throws {
+    @MainActor
+    func testRemovingUnboundSourcePreservesSiblingAndRejectsStaleSelection() async throws {
         try isolated { paths, defaults in
             let store = DurableStoreCoordinator(paths: paths, defaults: defaults)
             func source(_ id: String, cookie: String) -> AccountConfig {
@@ -222,7 +223,16 @@ extension StorageRecoveryTests {
                                          config: config, event: "fixture")
             XCTAssertFalse(ImportedSource(first).title.contains(first.chatGPTCookie))
             XCTAssertThrowsError(try store.removeImport(source("one", cookie: "stale")))
-            try store.removeImport(first)
+            let coordinator = PulseCoordinator(durableStore: store, authURL: paths.root.appendingPathComponent("absent"))
+            let selection = ImportedSource(first)
+            let replacement = source("one", cookie: "replacement")
+            try store.saveCacheAndConfig(cache: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                config: PulseConfig(pollIntervalSeconds: 300, accounts: [replacement, sibling]), event: "replace")
+            coordinator.stopImport(selection)
+            XCTAssertNotNil(coordinator.storageError)
+            XCTAssertTrue(try store.loadConfig(fallback: .default).accounts.contains(replacement))
+            coordinator.stopImport(ImportedSource(replacement))
+            XCTAssertNil(coordinator.storageError)
             let restarted = DurableStoreCoordinator(paths: paths, defaults: defaults)
             XCTAssertEqual(try restarted.loadConfig(fallback: .default).accounts, [sibling])
         }
