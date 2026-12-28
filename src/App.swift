@@ -13,6 +13,22 @@ final class ComuxLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// Cache and configuration writes replace a whole snapshot. Hold this lease
+// across reads and asynchronous refreshes, including launches from SwiftPM.
+final class StoreLease {
+    private let descriptor: Int32
+
+    init(root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let lock = root.appendingPathComponent(".writer.lock")
+        let fd = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        descriptor = fd
+    }
+
+    deinit { close(descriptor) }
+}
+
 @main
 struct ComuxApp: App {
     @NSApplicationDelegateAdaptor(ComuxLifecycleDelegate.self) private var lifecycleDelegate
@@ -20,7 +36,21 @@ struct ComuxApp: App {
     @StateObject private var coordinator: PulseCoordinator
     @StateObject private var autoUpdateStore: AutoUpdateStore
 
+    private static let lease: StoreLease = {
+        do {
+            return try StoreLease(root: ComuxPaths.standard.root)
+        } catch let error as POSIXError where error.code.rawValue == EWOULDBLOCK {
+            exit(EXIT_SUCCESS)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Comux couldn’t lock its account storage."
+            alert.runModal()
+            exit(EXIT_FAILURE)
+        }
+    }()
+
     init() {
+        _ = Self.lease
         let coordinator = PulseCoordinator()
         let autoUpdateStore = AutoUpdateStore()
         _coordinator = StateObject(wrappedValue: coordinator)
