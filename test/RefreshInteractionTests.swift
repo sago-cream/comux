@@ -33,17 +33,24 @@ final class RefreshInteractionTests: XCTestCase {
             let empty = CachePayload(meta: CacheMeta(source: "fixture"), accounts: [])
             try store.saveCacheAndConfig(cache: empty, config: PulseConfig(pollIntervalSeconds: 300,
                 accounts: [config]), event: "fixture")
-            let coordinator = PulseCoordinator(durableStore: store, authURL: auth, systemFetch: { _ in [system] },
-                cookieFetch: { _ in
-                    // System usage must already be durable while cookie work is outstanding.
-                    XCTAssertEqual(try store.loadCache(fallback: empty).accounts.first?.source, system.source)
-                    await Task.yield()
-                    return AccountSnapshot(accountId: system.accountId, label: "Cookie", email: system.email,
-                        workspaceId: "org-a", workspaceLabel: "A", plan: "Team", source: "native cookie sync",
-                        systemAuthProfileId: nil, isCurrentSystemAccount: false, lastSyncedAt: "",
-                        usageWindows: [UsageWindow(available: true, label: "Weekly", usedMinutes: 99,
-                                                   limitMinutes: 100, usedPercentage: 99, resetsAt: "")])
-                })
+            weak var active: PulseCoordinator?
+            var systemRequests = 0
+            let coordinator = PulseCoordinator(durableStore: store, authURL: auth, systemFetch: { _ in
+                systemRequests += 1
+                return [system]
+            }, cookieFetch: { _ in
+                // System usage must already be durable while cookie work is outstanding.
+                XCTAssertEqual(try store.loadCache(fallback: empty).accounts.first?.source, system.source)
+                // Simulate the next polling tick before this request completes.
+                await active?.syncNow()
+                XCTAssertEqual(systemRequests, 2)
+                return AccountSnapshot(accountId: system.accountId, label: "Cookie", email: system.email,
+                    workspaceId: "org-a", workspaceLabel: "A", plan: "Team", source: "native cookie sync",
+                    systemAuthProfileId: nil, isCurrentSystemAccount: false, lastSyncedAt: "",
+                    usageWindows: [UsageWindow(available: true, label: "Weekly", usedMinutes: 99,
+                                               limitMinutes: 100, usedPercentage: 99, resetsAt: "")])
+            })
+            active = coordinator
             await coordinator.syncNow()
             await coordinator.cookieTask?.value
             XCTAssertEqual(try store.loadConfig(fallback: .default).accounts.first?.snapshotKey, system.accountId)
