@@ -280,9 +280,7 @@ final class PulseCoordinator: ObservableObject {
                 guard let snapshot = result, current.contains(config),
                       !removalSuppressions.shouldDiscardReply(snapshot, requestedBy: config) else { continue }
                 let key = snapshot.accountId
-                if let bound = config.snapshotKey {
-                    guard bound == key else { continue }
-                } else {
+                if config.snapshotKey != key {
                     guard try durableStore.bindCookieSource(config, to: key) else { continue }
                 }
                 guard !liveKeys.contains(key), !cache.accounts.contains(where: {

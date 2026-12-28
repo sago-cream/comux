@@ -93,17 +93,23 @@ final class DurableStoreCoordinator: @unchecked Sendable {
     // Persist the association before publishing the snapshot. Never rewrite
     // credentials from an in-flight request or recreate an absent config.
     func bindCookieSource(_ config: AccountConfig, to key: String) throws -> Bool {
-        try queue.sync {
+        if let bound = config.snapshotKey {
+            guard AccountIdentity.trimmedWorkspaceID(config.accountHeader) == nil,
+                  bound.hasPrefix("label:") || bound == AccountIdentity.normalizedEmail(config.email),
+                  key.hasPrefix(AccountIdentity.normalizedEmail(config.email) + "::") else { return false }
+        }
+        return try queue.sync {
             try prepareDatabaseIfNeededLocked()
             let statement = try prepareLocked("""
                 UPDATE account_configs SET snapshot_key = ?
-                WHERE id = ? AND snapshot_key IS NULL AND chatgpt_cookie = ? AND email = ?;
+                WHERE id = ? AND snapshot_key IS ? AND chatgpt_cookie = ? AND email = ?;
                 """)
             defer { sqlite3_finalize(statement) }
             bindText(key, to: statement, index: 1)
             bindText(config.id, to: statement, index: 2)
-            bindText(config.chatGPTCookie, to: statement, index: 3)
-            bindText(config.email, to: statement, index: 4)
+            bindOptionalText(config.snapshotKey, to: statement, index: 3)
+            bindText(config.chatGPTCookie, to: statement, index: 4)
+            bindText(config.email, to: statement, index: 5)
             try stepDoneLocked(statement)
             return sqlite3_changes(database) == 1
         }
