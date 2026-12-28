@@ -152,6 +152,7 @@ enum AutoUpdateError: LocalizedError, Sendable {
     case invalidBundleIdentifier(String?)
     case invalidBundleVersion(expected: String, actual: String?)
     case commandFailed(String)
+    case staleOffer
     case currentAppBundleUnavailable
     case installLocationNotWritable(String)
 
@@ -174,6 +175,8 @@ enum AutoUpdateError: LocalizedError, Sendable {
             return "The downloaded app version was \(actualDescription), but Comux expected \(expected)."
         case .commandFailed(let message):
             return message
+        case .staleOffer:
+            return "The installed app or available update changed. Restart Comux and check again."
         case .currentAppBundleUnavailable:
             return "Automatic installation only works when Comux is running from the app bundle. Install Comux in /Applications and try again."
         case .installLocationNotWritable(let path):
@@ -258,6 +261,9 @@ actor GitHubReleaseUpdateClient {
     }
 
     func downloadAndStageUpdate(_ candidate: AutoUpdateCandidate) async throws -> StagedAutoUpdate {
+        guard try await fetchAvailableUpdate(currentVersion: Self.currentVersion) == candidate else {
+            throw AutoUpdateError.staleOffer
+        }
         let stagingDirectory = self.fileManager
             .temporaryDirectory
             .appendingPathComponent("comux-update-\(UUID().uuidString)", isDirectory: true)
@@ -295,6 +301,7 @@ actor GitHubReleaseUpdateClient {
         }
 
         try self.verifyInstallLocation(for: currentAppURL)
+        try Self.checkDestination(currentAppURL, runningVersion: Self.currentVersion)
 
         let scriptURL = stagedUpdate.stagingDirectory.appendingPathComponent("install-comux-update.sh", isDirectory: false)
         let script = Self.replacementScript(
@@ -318,6 +325,16 @@ actor GitHubReleaseUpdateClient {
         request.setValue("Comux/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
         request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
+    }
+
+    static func checkDestination(_ app: URL, runningVersion: String) throws {
+        // Bundle.main can still describe the process launched before an external upgrade.
+        let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        guard info?["CFBundleIdentifier"] as? String == bundleIdentifier,
+              info?["CFBundleShortVersionString"] as? String == runningVersion else {
+            throw AutoUpdateError.staleOffer
+        }
     }
 
     private func verifyInstallLocation(for appURL: URL) throws {
@@ -435,17 +452,19 @@ actor GitHubReleaseUpdateClient {
             /bin/sleep 0.25
         done
 
-        /bin/rm -rf "$backup_path"
-        if [[ -d "$app_path" ]]; then
-            /bin/mv "$app_path" "$backup_path"
-        fi
+        if /bin/kill -0 "$old_pid" >/dev/null 2>&1; then exit 1; fi
+        info="$app_path/Contents/Info.plist"
+        [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$info")" == \(Self.shellQuoted(Self.bundleIdentifier)) ]] || exit 1
+        [[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info")" == \(Self.shellQuoted(Self.currentVersion)) ]] || exit 1
+        [[ ! -e "$backup_path" ]] || exit 1
+        /bin/mv "$app_path" "$backup_path"
 
         if /usr/bin/ditto "$new_app_path" "$app_path"; then
             /usr/bin/xattr -dr com.apple.quarantine "$app_path" >/dev/null 2>&1 || true
-            /bin/rm -rf "$backup_path"
-            /usr/bin/open "$app_path"
-            /bin/rm -rf "$staging_dir"
-            exit 0
+            if /usr/bin/open "$app_path"; then
+                /bin/rm -rf "$backup_path" "$staging_dir"
+                exit 0
+            fi
         fi
 
         /bin/rm -rf "$app_path"
@@ -602,7 +621,7 @@ final class AutoUpdateStore: ObservableObject {
                 try? FileManager.default.removeItem(at: stagedUpdate.stagingDirectory)
             }
 
-            self.status = .updateAvailable(candidate)
+            self.status = .idle
             self.errorMessage = Self.message(for: error)
         }
     }
