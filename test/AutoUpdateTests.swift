@@ -51,6 +51,11 @@ final class AutoUpdateTests: XCTestCase {
         }
         try write("0.7.1")
         try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1")
+        let backup = URL(fileURLWithPath: app.path + ".previous-comux-update")
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        XCTAssertThrowsError(try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1"))
+        try FileManager.default.removeItem(at: backup)
         try write("0.7.4")
         XCTAssertThrowsError(try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1"))
         try write("0.7.1", "unrelated.app")

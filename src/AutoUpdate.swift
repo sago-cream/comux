@@ -328,6 +328,9 @@ actor GitHubReleaseUpdateClient {
     }
 
     static func checkDestination(_ app: URL, runningVersion: String) throws {
+        guard !FileManager.default.fileExists(atPath: app.path + ".previous-comux-update") else {
+            throw AutoUpdateError.commandFailed("A previous Comux update backup exists. Check it before updating.")
+        }
         // Bundle.main can still describe the process launched before an external upgrade.
         let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
