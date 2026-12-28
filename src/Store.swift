@@ -202,8 +202,12 @@ final class ManualUsageLockStore: ObservableObject {
     }
 
     func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot],
-                   afterSaving save: () throws -> Void = {}) rethrows {
+                   afterSaving save: () throws -> Void) rethrows {
         try save()
+        reconcile(from: previous, to: accounts)
+    }
+
+    func reconcile(from previous: [AccountSnapshot], to accounts: [AccountSnapshot]) {
         guard !deadlines.isEmpty else { return }
         var updated = deadlines
         let keys = Set(accounts.map { AccountIdentity.key(for: $0).storageKey })
