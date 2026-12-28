@@ -486,3 +486,8 @@ extension Color {
         self.init(red: red, green: green, blue: blue)
     }
 }
+
+func nextUsageReset(_ windows: [UsageWindow], after date: Date) -> Date? {
+    windows.lazy.filter(\.available).compactMap { parseISO8601Date($0.resetsAt) }
+        .filter { $0 > date }.min()
+}

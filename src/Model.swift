@@ -30,7 +30,14 @@ struct UsageWindow: Codable, Equatable, Identifiable, Sendable {
     ) {
         self.id = id ?? Self.legacyID(for: label)
         self.scope = scope
-        self.durationSeconds = durationSeconds
+        // Both the JSON importer and the original SQLite backfill assigned
+        // seven days to every legacy long window, including monthly plans.
+        if id == "legacy-weekly", durationSeconds == 604800,
+           label.range(of: #"(?i)\b(monthly|30[- ]?d(?:ays?)?)\b"#, options: .regularExpression) != nil {
+            self.durationSeconds = 30 * 86400
+        } else {
+            self.durationSeconds = durationSeconds
+        }
         self.available = available
         self.label = label
         self.usedMinutes = usedMinutes

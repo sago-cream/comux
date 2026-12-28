@@ -2,6 +2,23 @@ import XCTest
 @testable import Comux
 
 final class ModelTests: XCTestCase {
+    func testOfflineResetAdvancesToNextAvailableWindow() throws {
+        func window(_ time: String, available: Bool = true, id: String = "legacy-weekly") -> UsageWindow {
+            UsageWindow(id: id, durationSeconds: 604800, available: available, label: "30-day window",
+                        usedMinutes: 1, limitMinutes: 1, usedPercentage: 100, resetsAt: time)
+        }
+        let first = window("2026-07-01T00:00:00Z")
+        let second = window("2026-07-02T00:00:00Z")
+        let windows = [second, window("invalid"), first, window("2026-07-01T01:00:00Z", available: false)]
+        let start = try XCTUnwrap(parseISO8601Date(first.resetsAt))
+        let end = try XCTUnwrap(parseISO8601Date(second.resetsAt))
+        XCTAssertEqual(nextUsageReset(windows, after: start.addingTimeInterval(-1)), start)
+        XCTAssertEqual(nextUsageReset(windows, after: start), end)
+        XCTAssertNil(nextUsageReset(windows, after: end))
+        XCTAssertEqual(first.durationSeconds, 30 * 86400)
+        XCTAssertEqual(window("", id: "server").durationSeconds, 604800)
+    }
+
     func testLegacySnapshotDecodesIntoGenericUsageWindows() throws {
         let data = Data(
             """
