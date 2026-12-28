@@ -39,4 +39,26 @@ final class AutoUpdateTests: XCTestCase {
         XCTAssertEqual(availableStatus.menuTitle, "Update Available")
         XCTAssertFalse(availableStatus.isMenuRowDimmed)
     }
+
+    func testDestinationIsRereadAfterExternalUpgrade() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: app) }
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        func write(_ version: String, _ id: String = "dev.hsi.comux.app") throws {
+            try PropertyListEncoder().encode(["CFBundleIdentifier": id, "CFBundleShortVersionString": version])
+                .write(to: info, options: .atomic)
+        }
+        try write("0.7.1")
+        try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1")
+        let backup = URL(fileURLWithPath: app.path + ".previous-comux-update")
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        XCTAssertThrowsError(try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1"))
+        try FileManager.default.removeItem(at: backup)
+        try write("0.7.4")
+        XCTAssertThrowsError(try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1"))
+        try write("0.7.1", "unrelated.app")
+        XCTAssertThrowsError(try GitHubReleaseUpdateClient.checkDestination(app, runningVersion: "0.7.1"))
+    }
 }
