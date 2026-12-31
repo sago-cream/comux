@@ -762,9 +762,9 @@ final class AccountSnapshotMergerTests: XCTestCase {
         let old = row("seat", used: 100, days: 7, synced: "2025-12-31T23:59:59.900Z", current: true)
         let bonus = row("seat", used: 0, days: 30, synced: "2026-01-01T08:00:00+08:00", current: false)
         let peer = row("peer", used: 40, days: 7, synced: bonus.lastSyncedAt, current: false)
-        for (cached, incoming) in [([peer], [old, bonus]), ([peer], [bonus, old]), ([peer, bonus], [old])] {
+        for incoming in [[old, bonus], [bonus, old]] {
             let result = AccountSnapshotMerger().merge(
-                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: cached),
+                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: [peer]),
                 incoming: incoming, systemStateWasRefreshed: true, now: now
             )
             let sorted = sortedAccountsByHeadroom(result.accounts, clock: { now }) { $0.label }
@@ -776,6 +776,33 @@ final class AccountSnapshotMergerTests: XCTestCase {
             XCTAssertEqual(usageHeadlineText(for: seat.primaryUsageWindow, now: now), "100%")
             XCTAssertEqual(seat.isCurrentSystemAccount, true)
         }
+    }
+
+    func testUnavailableRefreshCannotMakeInheritedUsageLookNewer() throws {
+        func reading(_ second: Int, used: Double?) -> AccountSnapshot {
+            makeSnapshot(
+                accountId: "seat", email: "seat@example.invalid", workspaceId: nil,
+                workspaceLabel: "", source: "native cookie sync", isCurrentSystemAccount: false,
+                lastSyncedAt: "2026-05-28T00:00:0\(second)Z",
+                weeklyAvailable: used != nil, weeklyUsedPercentage: used ?? 0, rollingAvailable: false
+            )
+        }
+        let now = try XCTUnwrap(parseISO8601Date("2026-05-28T00:00:04Z"))
+        let first = reading(1, used: 100)
+        let refill = reading(2, used: 0)
+        let missing = reading(3, used: nil)
+        let cached = CachePayload(meta: CacheMeta(source: "test"), accounts: [first])
+        let merger = AccountSnapshotMerger()
+        for batch in [[missing, refill], [refill, missing], [first, missing, refill], [refill, missing, first]] {
+            let result = merger.merge(existing: cached, incoming: batch, now: now)
+            XCTAssertEqual(result.accounts.first?.usageWindows, refill.usageWindows)
+            XCTAssertEqual(result.accounts.first?.lastSyncedAt, missing.lastSyncedAt)
+        }
+        let partial = merger.merge(existing: cached, incoming: [missing])
+        XCTAssertEqual(partial.accounts.first?.usageWindows, first.usageWindows)
+        XCTAssertEqual(partial.accounts.first?.lastSyncedAt, missing.lastSyncedAt)
+        let recovered = merger.merge(existing: partial, incoming: [refill])
+        XCTAssertEqual(recovered.accounts.first?.usageWindows, refill.usageWindows)
     }
 
     func testEqualUnknownOrClockCorrectedSyncTimesKeepIncomingUsage() throws {
@@ -795,8 +822,8 @@ final class AccountSnapshotMergerTests: XCTestCase {
                 lastSyncedAt: stamp, weeklyUsedPercentage: 95
             )
             let result = AccountSnapshotMerger().merge(
-                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: [existing]),
-                incoming: [incoming], now: clock
+                existing: CachePayload(meta: CacheMeta(source: "test"), accounts: []),
+                incoming: [existing, incoming], now: clock
             )
             XCTAssertEqual(result.accounts.first?.usageWindows, incoming.usageWindows)
         }

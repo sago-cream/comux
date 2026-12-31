@@ -15,12 +15,14 @@ struct AccountSnapshotMerger {
         }
 
         var activeIdentity: String?
+        var readings: [String: BatchReadings] = [:]
 
         for (index, snapshot) in incoming.enumerated() {
             let mergedSnapshot = self.mergedIncomingSnapshot(
                 snapshot,
                 existingSnapshots: existingByIdentity,
                 pending: incoming[(index + 1)...],
+                readings: &readings,
                 now: now
             )
             existingByIdentity[mergedSnapshot.accountId] = mergedSnapshot
@@ -72,9 +74,17 @@ struct AccountSnapshotMerger {
         _ incoming: AccountSnapshot,
         existingSnapshots: [String: AccountSnapshot],
         pending: ArraySlice<AccountSnapshot>,
+        readings: inout [String: BatchReadings],
         now: Date
     ) -> AccountSnapshot {
         let fallback = self.uniqueFallbackSeat(for: incoming, in: existingSnapshots.values, pending: pending)
+        // A fallback can target a different workspace. Keep its metadata and
+        // inherited usage isolated from readings for the original account ID.
+        var batch = fallback == nil ? readings[incoming.accountId] ?? BatchReadings() : BatchReadings()
+        batch.record(incoming, now: now)
+        if fallback == nil {
+            readings[incoming.accountId] = batch
+        }
         guard let existing = fallback ?? existingSnapshots[incoming.accountId] else {
             return incoming
         }
@@ -84,8 +94,6 @@ struct AccountSnapshotMerger {
             incoming: incoming
         )
 
-        let keepUsage = self.hasNewerUsage(existing, than: incoming, now: now)
-        let usage = keepUsage ? existing : incoming
         return AccountSnapshot(
             accountId: shouldPreserveSeatMetadata ? existing.accountId : incoming.accountId,
             label: incoming.label,
@@ -96,21 +104,39 @@ struct AccountSnapshotMerger {
             source: incoming.source,
             systemAuthProfileId: incoming.systemAuthProfileId ?? existing.systemAuthProfileId,
             isCurrentSystemAccount: incoming.isCurrentSystemAccount,
-            lastSyncedAt: usage.lastSyncedAt,
-            usageWindows: usage.usageWindows.contains(where: \.available) ? usage.usageWindows : existing.usageWindows,
-            resetCredits: usage.resetCredits ?? (keepUsage ? incoming.resetCredits : existing.resetCredits)
+            lastSyncedAt: batch.lastSyncedAt,
+            usageWindows: batch.windows?.usageWindows ?? existing.usageWindows,
+            resetCredits: batch.credits?.resetCredits ?? existing.resetCredits
         )
     }
 
-    private func hasNewerUsage(_ existing: AccountSnapshot, than incoming: AccountSnapshot, now: Date) -> Bool {
-        // Concurrent fetches can be replayed in configuration order. A clock correction
-        // must still let a live refresh replace a future-dated cache entry.
-        guard existing.accountId == incoming.accountId,
-              existing.usageWindows.contains(where: \.available),
-              let cached = parseISO8601Date(existing.lastSyncedAt),
-              let received = parseISO8601Date(incoming.lastSyncedAt)
-        else { return false }
-        return cached > received && cached <= now
+    // Concurrent fetches replay in configuration order. Only the raw batch tells
+    // us which refresh supplied each value. A stored sync time can also describe
+    // a partial refresh that inherited older windows or credits.
+    private struct BatchReadings {
+        var lastSyncedAt = ""
+        var windows: AccountSnapshot?
+        var credits: AccountSnapshot?
+
+        mutating func record(_ snapshot: AccountSnapshot, now: Date) {
+            func replaces(_ previous: String?) -> Bool {
+                guard let previous, !previous.isEmpty,
+                      let prior = parseISO8601Date(previous),
+                      let next = parseISO8601Date(snapshot.lastSyncedAt)
+                else { return true }
+                return next >= prior || prior > now
+            }
+
+            if replaces(lastSyncedAt) {
+                lastSyncedAt = snapshot.lastSyncedAt
+            }
+            if snapshot.usageWindows.contains(where: \.available), replaces(windows?.lastSyncedAt) {
+                windows = snapshot
+            }
+            if snapshot.resetCredits != nil, replaces(credits?.lastSyncedAt) {
+                credits = snapshot
+            }
+        }
     }
 
     private func preferredStoredSnapshot(
