@@ -1,7 +1,4 @@
 ## What's Changed
 
-- Switching accounts or signing out clears stale usage from the menu bar, even when you’re offline.
-- Slow imported accounts no longer delay updates for your current account. Use **Remove Imported Source** to stop syncing an import even if its account card is missing.
-- Comux keeps accounts with similar workspace names separate and protects saved accounts during upgrades and interrupted reads.
-- The menu bar and account order now refresh when quotas reset offline. Comux also handles monthly limits and five-hour locks more accurately.
-- The updater checks for an intervening upgrade before replacing the app.
+- Comux now keeps the newest available quota reading when multiple sources refresh the same account together. An older reading can no longer undo a refill and move the account down the list during that refresh.
+- When the app server omits the reset credit total, Comux now excludes expired credits from the count.
