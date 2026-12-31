@@ -77,22 +77,19 @@ enum CodexAppServerRateLimitsParser {
         }
 
         let rawCredits = payload["credits"] as? [[String: Any]] ?? []
-        let availableCredits = rawCredits.filter { credit in
-            (credit["status"] as? String) == "available"
+        var inferredCount = 0
+        var nextExpiry: Date?
+        for credit in rawCredits where credit["status"] as? String == "available" {
+            if let epoch = (credit["expiresAt"] as? NSNumber)?.doubleValue, epoch > 0 {
+                let expiry = Date(timeIntervalSince1970: epoch)
+                guard expiry > now else { continue }
+                nextExpiry = min(nextExpiry ?? expiry, expiry)
+            }
+            inferredCount += 1
         }
         let availableCount = (payload["availableCount"] as? NSNumber)
             .map { max($0.intValue, 0) }
-            ?? availableCredits.count
-        let nextExpiry = availableCredits.compactMap { credit -> Date? in
-            guard let epoch = (credit["expiresAt"] as? NSNumber)?.doubleValue,
-                  epoch > 0
-            else {
-                return nil
-            }
-
-            let expiry = Date(timeIntervalSince1970: epoch)
-            return expiry > now ? expiry : nil
-        }.min()
+            ?? inferredCount
 
         return CodexResetCredits(
             availableCount: availableCount,

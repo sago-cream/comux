@@ -59,6 +59,27 @@ final class CodexAppServerRateLimitsTests: XCTestCase {
         XCTAssertEqual(resolved.resetCredits, apiCredits)
     }
 
+    func testInferredResetCountExcludesExpiredCreditsAtTheBoundary() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let credits: [[String: Any]] = [
+            ["status": "available", "expiresAt": 1_799_999_999],
+            ["status": "available", "expiresAt": 1_800_000_000],
+            ["status": "available", "expiresAt": 1_800_000_060],
+            ["status": "available"],
+            ["status": "used", "expiresAt": 1_800_000_001],
+        ]
+        let snapshot = CodexAppServerRateLimitsParser.parse([
+            "result": [
+                "rateLimits": [:],
+                "rateLimitResetCredits": ["credits": credits],
+            ],
+        ], now: now)
+
+        let resets = try XCTUnwrap(snapshot?.resetCredits)
+        XCTAssertEqual(resets.availableCount, 2)
+        XCTAssertEqual(resets.nextExpiresAt, now.addingTimeInterval(60).ISO8601Format())
+    }
+
     func testParsesWeeklyOnlySnapshotAndAuthoritativeResetCount() throws {
         let now = ISO8601DateFormatter().date(from: "2026-07-01T00:00:00Z")!
         let snapshot = CodexAppServerRateLimitsParser.parse(
