@@ -4,7 +4,8 @@ struct AccountSnapshotMerger {
     func merge(
         existing: CachePayload,
         incoming: [AccountSnapshot],
-        systemStateWasRefreshed: Bool = false
+        systemStateWasRefreshed: Bool = false,
+        now: Date = Date()
     ) -> CachePayload {
         var existingByIdentity: [String: AccountSnapshot] = [:]
 
@@ -14,12 +15,15 @@ struct AccountSnapshotMerger {
         }
 
         var activeIdentity: String?
+        var readings: [String: BatchReadings] = [:]
 
         for (index, snapshot) in incoming.enumerated() {
             let mergedSnapshot = self.mergedIncomingSnapshot(
                 snapshot,
                 existingSnapshots: existingByIdentity,
-                pending: incoming[(index + 1)...]
+                pending: incoming[(index + 1)...],
+                readings: &readings,
+                now: now
             )
             existingByIdentity[mergedSnapshot.accountId] = mergedSnapshot
 
@@ -69,9 +73,18 @@ struct AccountSnapshotMerger {
     private func mergedIncomingSnapshot(
         _ incoming: AccountSnapshot,
         existingSnapshots: [String: AccountSnapshot],
-        pending: ArraySlice<AccountSnapshot>
+        pending: ArraySlice<AccountSnapshot>,
+        readings: inout [String: BatchReadings],
+        now: Date
     ) -> AccountSnapshot {
         let fallback = self.uniqueFallbackSeat(for: incoming, in: existingSnapshots.values, pending: pending)
+        // A fallback can target a different workspace. Keep its metadata and
+        // inherited usage isolated from readings for the original account ID.
+        var batch = fallback == nil ? readings[incoming.accountId] ?? BatchReadings() : BatchReadings()
+        batch.record(incoming, now: now)
+        if fallback == nil {
+            readings[incoming.accountId] = batch
+        }
         guard let existing = fallback ?? existingSnapshots[incoming.accountId] else {
             return incoming
         }
@@ -91,13 +104,39 @@ struct AccountSnapshotMerger {
             source: incoming.source,
             systemAuthProfileId: incoming.systemAuthProfileId ?? existing.systemAuthProfileId,
             isCurrentSystemAccount: incoming.isCurrentSystemAccount,
-            lastSyncedAt: incoming.lastSyncedAt,
-            usageWindows: self.preferredUsageWindows(
-                current: existing.usageWindows,
-                candidate: incoming.usageWindows
-            ),
-            resetCredits: incoming.resetCredits ?? existing.resetCredits
+            lastSyncedAt: batch.lastSyncedAt,
+            usageWindows: batch.windows?.usageWindows ?? existing.usageWindows,
+            resetCredits: batch.credits?.resetCredits ?? existing.resetCredits
         )
+    }
+
+    // Concurrent fetches replay in configuration order. Only the raw batch tells
+    // us which refresh supplied each value. A stored sync time can also describe
+    // a partial refresh that inherited older windows or credits.
+    private struct BatchReadings {
+        var lastSyncedAt = ""
+        var windows: AccountSnapshot?
+        var credits: AccountSnapshot?
+
+        mutating func record(_ snapshot: AccountSnapshot, now: Date) {
+            func replaces(_ previous: String?) -> Bool {
+                guard let previous, !previous.isEmpty,
+                      let prior = parseISO8601Date(previous),
+                      let next = parseISO8601Date(snapshot.lastSyncedAt)
+                else { return true }
+                return next >= prior || prior > now
+            }
+
+            if replaces(lastSyncedAt) {
+                lastSyncedAt = snapshot.lastSyncedAt
+            }
+            if snapshot.usageWindows.contains(where: \.available), replaces(windows?.lastSyncedAt) {
+                windows = snapshot
+            }
+            if snapshot.resetCredits != nil, replaces(credits?.lastSyncedAt) {
+                credits = snapshot
+            }
+        }
     }
 
     private func preferredStoredSnapshot(
@@ -184,13 +223,6 @@ struct AccountSnapshotMerger {
             || incomingWorkspace.isEmpty
             || incomingWorkspace == "Personal"
             || !incoming.weeklyWindow.available
-    }
-
-    private func preferredUsageWindows(
-        current: [UsageWindow],
-        candidate: [UsageWindow]
-    ) -> [UsageWindow] {
-        candidate.contains(where: \.available) ? candidate : current
     }
 
     private func isBrokenSeatFallbackSnapshot(_ account: AccountSnapshot) -> Bool {
