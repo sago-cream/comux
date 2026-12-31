@@ -4,7 +4,8 @@ struct AccountSnapshotMerger {
     func merge(
         existing: CachePayload,
         incoming: [AccountSnapshot],
-        systemStateWasRefreshed: Bool = false
+        systemStateWasRefreshed: Bool = false,
+        now: Date = Date()
     ) -> CachePayload {
         var existingByIdentity: [String: AccountSnapshot] = [:]
 
@@ -19,7 +20,8 @@ struct AccountSnapshotMerger {
             let mergedSnapshot = self.mergedIncomingSnapshot(
                 snapshot,
                 existingSnapshots: existingByIdentity,
-                pending: incoming[(index + 1)...]
+                pending: incoming[(index + 1)...],
+                now: now
             )
             existingByIdentity[mergedSnapshot.accountId] = mergedSnapshot
 
@@ -69,7 +71,8 @@ struct AccountSnapshotMerger {
     private func mergedIncomingSnapshot(
         _ incoming: AccountSnapshot,
         existingSnapshots: [String: AccountSnapshot],
-        pending: ArraySlice<AccountSnapshot>
+        pending: ArraySlice<AccountSnapshot>,
+        now: Date
     ) -> AccountSnapshot {
         let fallback = self.uniqueFallbackSeat(for: incoming, in: existingSnapshots.values, pending: pending)
         guard let existing = fallback ?? existingSnapshots[incoming.accountId] else {
@@ -81,6 +84,8 @@ struct AccountSnapshotMerger {
             incoming: incoming
         )
 
+        let keepUsage = self.hasNewerUsage(existing, than: incoming, now: now)
+        let usage = keepUsage ? existing : incoming
         return AccountSnapshot(
             accountId: shouldPreserveSeatMetadata ? existing.accountId : incoming.accountId,
             label: incoming.label,
@@ -91,13 +96,21 @@ struct AccountSnapshotMerger {
             source: incoming.source,
             systemAuthProfileId: incoming.systemAuthProfileId ?? existing.systemAuthProfileId,
             isCurrentSystemAccount: incoming.isCurrentSystemAccount,
-            lastSyncedAt: incoming.lastSyncedAt,
-            usageWindows: self.preferredUsageWindows(
-                current: existing.usageWindows,
-                candidate: incoming.usageWindows
-            ),
-            resetCredits: incoming.resetCredits ?? existing.resetCredits
+            lastSyncedAt: usage.lastSyncedAt,
+            usageWindows: usage.usageWindows.contains(where: \.available) ? usage.usageWindows : existing.usageWindows,
+            resetCredits: usage.resetCredits ?? (keepUsage ? incoming.resetCredits : existing.resetCredits)
         )
+    }
+
+    private func hasNewerUsage(_ existing: AccountSnapshot, than incoming: AccountSnapshot, now: Date) -> Bool {
+        // Concurrent fetches can be replayed in configuration order. A clock correction
+        // must still let a live refresh replace a future-dated cache entry.
+        guard existing.accountId == incoming.accountId,
+              existing.usageWindows.contains(where: \.available),
+              let cached = parseISO8601Date(existing.lastSyncedAt),
+              let received = parseISO8601Date(incoming.lastSyncedAt)
+        else { return false }
+        return cached > received && cached <= now
     }
 
     private func preferredStoredSnapshot(
@@ -184,13 +197,6 @@ struct AccountSnapshotMerger {
             || incomingWorkspace.isEmpty
             || incomingWorkspace == "Personal"
             || !incoming.weeklyWindow.available
-    }
-
-    private func preferredUsageWindows(
-        current: [UsageWindow],
-        candidate: [UsageWindow]
-    ) -> [UsageWindow] {
-        candidate.contains(where: \.available) ? candidate : current
     }
 
     private func isBrokenSeatFallbackSnapshot(_ account: AccountSnapshot) -> Bool {
